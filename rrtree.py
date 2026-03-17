@@ -45,7 +45,7 @@ class randomForest:
         self.estimators = []
         self.oob_indices = []
         self.estimators, self.oob_indices = self.bootstrap_samples(X,y)
-        self.mdi, self.corrected_mdi, self.mdi_oob, self.corrected_mdi_bhq, self.corrected_mdi_bhq_oob = self.compute_MDI()
+        self.mdi, self.corrected_mdi, self.mdi_oob, self.corrected_mdi_bhq, self.corrected_mdi_bhq_oob = self.compute_MDI2()
         self.oob_score = self.compute_oob_score()
 
     
@@ -100,15 +100,13 @@ class randomForest:
         final_prediction = np.mean(prediction, axis = 0)
         return final_prediction
 
-
-    def compute_MDI(self):
+    def compute_MDI2(self):
 
         p = self.X.shape[1]
 
         feature_importance = np.zeros(p)
         corrected_feature_importance = np.zeros(p)
         corrected_feature_importance_bhq = np.zeros(p)
-        
 
         corrected_mdi_bhq_oob = np.zeros(p)
         mdi_oob = np.zeros(p)
@@ -133,9 +131,7 @@ class randomForest:
             
                 for idx, node in enumerate(path):
                     if idx + 1 <len(path):
-                        if threshold is not None and node.p_val < threshold:
-                            corrected_feature_importance_bhq_oob[node.feature_index] += (path[idx+1].value - node.value) * self.y[oob_indxs[oob_idx]]
-                        if threshold is None:
+                        if (threshold is not None and node.p_val < threshold) or (threshold is None):
                             corrected_feature_importance_bhq_oob[node.feature_index] += (path[idx+1].value - node.value) * self.y[oob_indxs[oob_idx]]
                         feature_importance_oob[node.feature_index] += (path[idx+1].value - node.value) * self.y[oob_indxs[oob_idx]]
             
@@ -153,9 +149,104 @@ class randomForest:
 
                 if node.p_val < 0.05:
                     corrected_feature_importance[node.feature_index] += node.impurity_decrease
-                if threshold is not None and node.p_val < threshold:
+                if (threshold is not None and node.p_val < threshold) or (threshold is None):
                     corrected_feature_importance_bhq[node.feature_index] += node.impurity_decrease
-                if threshold is None:
+
+        feature_importance /= len(self.estimators)
+        corrected_feature_importance /= len(self.estimators)
+        corrected_feature_importance_bhq /= len(self.estimators)
+        corrected_mdi_bhq_oob /= len(self.estimators)
+        mdi_oob /= len(self.estimators)
+            
+        fi = sorted(enumerate(feature_importance), key=lambda x: x[1], reverse=True)
+        cfi = sorted(enumerate(corrected_feature_importance), key=lambda x: x[1], reverse=True)
+        cfi_bhq = sorted(enumerate(corrected_feature_importance_bhq), key=lambda x: x[1], reverse=True)
+        cfi_bhq_oob = sorted(enumerate(corrected_mdi_bhq_oob), key=lambda x: x[1], reverse=True)
+        fi_oob = sorted(enumerate(mdi_oob), key=lambda x: x[1], reverse=True)
+        feature_names = [f"feature_{i+1}" for i in range(len(fi))]
+        
+        fi_df = pd.DataFrame({
+            "Feature": [feature_names[i] for i, _ in fi],
+            "Importance": [score for _, score in fi]
+        })
+
+        cfi_df = pd.DataFrame({
+            "Feature": [feature_names[i] for i, _ in cfi],
+            "Importance": [score for _, score in cfi]
+        })
+
+        cfi_bhq_df = pd.DataFrame({
+            "Feature": [feature_names[i] for i, _ in cfi_bhq],
+            "Importance": [score for _, score in cfi_bhq]
+        })
+
+        cfi_bhq_oob_df = pd.DataFrame({
+            "Feature": [feature_names[i] for i, _ in cfi_bhq_oob],
+            "Importance": [score for _, score in cfi_bhq_oob]
+        })
+
+        fi_oob_df = pd.DataFrame({
+            "Feature": [feature_names[i] for i, _ in fi_oob],
+            "Importance": [score for _, score in fi_oob]
+        })
+
+        return fi_df, cfi_df, fi_oob_df, cfi_bhq_df, cfi_bhq_oob_df
+
+    def compute_MDI(self):
+
+        p = self.X.shape[1]
+
+        feature_importance = np.zeros(p)
+        corrected_feature_importance = np.zeros(p)
+        corrected_feature_importance_bhq = np.zeros(p)
+        
+
+        corrected_mdi_bhq_oob = np.zeros(p)
+        mdi_oob = np.zeros(p)
+        threshold = []
+        
+        for estimator in self.estimators:
+            p_vals = []
+            p_vals.extend(estimator.quad_p_values)
+            threshold.append(compute_forest_threshold(p_vals, 0.05))
+
+        # threshold = compute_forest_threshold(p_vals, 0.05)
+        # Relaxing the bhq threshold
+        
+
+        for i, (estimator, oob_indxs) in enumerate(zip(self.estimators,self.oob_indices)):
+            corrected_feature_importance_bhq_oob = np.zeros(p)
+            feature_importance_oob = np.zeros(p)
+            nodes = estimator.predict_nodes(X = self.X[oob_indxs])
+
+            paths = []
+            for node in nodes:
+                paths.append(get_path_to_root(node))
+
+            for oob_idx, path in enumerate(paths):
+                path = path[::-1] 
+            
+                for idx, node in enumerate(path):
+                    if idx + 1 <len(path):
+                        if (threshold[i] is not None and node.p_val < threshold[i]) or (threshold[i] is None):
+                            corrected_feature_importance_bhq_oob[node.feature_index] += (path[idx+1].value - node.value) * self.y[oob_indxs[oob_idx]]
+                        feature_importance_oob[node.feature_index] += (path[idx+1].value - node.value) * self.y[oob_indxs[oob_idx]]
+            
+            feature_importance_oob /= len(oob_indxs)
+            corrected_feature_importance_bhq_oob /= len(oob_indxs)
+
+            corrected_mdi_bhq_oob += corrected_feature_importance_bhq_oob
+            mdi_oob += feature_importance_oob    
+
+
+            internal_nodes = estimator.traverse_internal()
+
+            for node in internal_nodes:
+                feature_importance[node.feature_index] += node.impurity_decrease
+
+                if node.p_val < 0.05:
+                    corrected_feature_importance[node.feature_index] += node.impurity_decrease
+                if (threshold[i] is not None and node.p_val < threshold[i]) or (threshold[i] is None):
                     corrected_feature_importance_bhq[node.feature_index] += node.impurity_decrease
 
         feature_importance /= len(self.estimators)
@@ -642,7 +733,7 @@ class RRTree:
         return num / den
 
     # Computing cdf using the interpolation method
-    def inter_conditional_cdf(self, obs_r, m, R0, R1, P2Y, T, grid_width=150, ngrid=10000, ncoarse=1000):
+    def inter_conditional_cdf(self, obs_r, m, R0, R1, P2Y, T, grid_width=150, ngrid=10000, ncoarse=30):
 
         # Using a squared grid to assign more points near zero and less to the right. The density goes to infinity at zero
         sqrt_grid = np.linspace(np.sqrt(0.00001), np.sqrt(grid_width), ngrid)

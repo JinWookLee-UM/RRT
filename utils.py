@@ -4,10 +4,120 @@ import seaborn as sns
 from scipy.stats import f
 import pickle
 import glob
-import os
-import pandas as pd
+import pandas as pd 
 
 
+def print_baseline_auc(filename, noise_multipliers):
+      
+    for multiplier in noise_multipliers:                                                                                                                                                                    
+        df = pd.read_csv(filename.format(multiplier = multiplier))
+        stats = df.groupby("method")["auc"].agg(                                                                                                                                                            
+            mean="mean",
+            se=lambda x: x.std() / np.sqrt(len(x))
+        ).reset_index().iloc[1:]     
+
+        stats["mean_se"] = stats.apply(lambda r: f"{r['mean']:.3f} ± {r['se']:.3f}", axis=1)
+
+        print(f"\nNoise multiplier = {multiplier}")
+        print(stats[["method", "mean_se"]])
+
+def print_importance(filename, method, tau, nm):
+    df = pd.read_csv(filename.format(method = method, tau = tau, nm = nm))
+    df["rep"] = df.index // 20
+                                                                                                                                                                                                        
+    for rep_id, group in df.groupby("rep"):                                                                                                                                                                 
+        group_display = group[["FeatureIdx", "Importance"]].sort_values("FeatureIdx").reset_index(drop=True)
+        print(f"Rep {rep_id + 1} ==============")                                                                                                                                                                  
+        print(group_display.to_string(index=False))                                                                                                                                                         
+        print()
+
+def plot_mdi_table(filename, tau_levels, noise_multipliers):
+    for multiplier in noise_multipliers:
+        rows = []
+        for tau in tau_levels:
+            df = pd.read_csv(filename.format(tau = tau, multiplier = multiplier))
+            stats = df.groupby("method")["auc"].agg(
+                mean="mean",
+                se=lambda x: x.std() / np.sqrt(len(x))
+            ).reset_index()
+            stats["tau"] = tau
+            rows.append(stats)
+
+        long_df = pd.concat(rows, ignore_index=True)
+        long_df["mean_se"] = long_df.apply(lambda r: f"{r['mean']:.3f} ± {r['se']:.3f}", axis=1)
+
+        table = long_df.pivot_table(index="method", columns="tau", values="mean_se", aggfunc="first")
+        keep = ["mdi", "corrected_mdi", "corrected_mdi_bhq", "corrected_mdi_bhq_oob"]                                    
+        table = table.loc[keep] 
+        print(f"\nNoise multiplier = {multiplier}")
+        display(table)
+
+
+def plot_minbucket_importance_aggregated(results_dir, min_bucket_levels, p):
+
+    feature_names = [f"X{i+1}" for i in range(p)]
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+
+    for ax, prefix, ylabel in zip(axes,
+                                   ["corrected_mdi_bhq", "naive_mdi"],
+                                   ["Corrected MDI (BHQ)", "MDI"]):
+        mean_matrix = np.zeros((p, len(min_bucket_levels)))
+        se_matrix = np.zeros((p, len(min_bucket_levels)))
+
+        for j, mb in enumerate(min_bucket_levels):
+            df = pd.read_csv(f"{results_dir}/{prefix}_minbucket_{mb}_combined.csv")
+            df["FeatureIdx"] = df["Feature"].str.extract(r"(\d+)").astype(int) - 1
+            stats = df.groupby("FeatureIdx")["Importance"].agg(["mean", "sem"]).sort_index()
+            mean_matrix[:, j] = stats["mean"].values
+            se_matrix[:, j] = stats["sem"].values
+
+        for i in range(p):
+            ax.plot(min_bucket_levels, mean_matrix[i], marker="o", label=feature_names[i])
+            ax.fill_between(min_bucket_levels,
+                            mean_matrix[i] - se_matrix[i],
+                            mean_matrix[i] + se_matrix[i],
+                            alpha=0.15)
+
+        ax.set_xlabel("Minimum leaf size")
+        ax.set_ylabel(ylabel)
+        ax.set_title(f"{ylabel}")
+        ax.legend(fontsize=8)
+        ax.grid(False)
+
+    plt.tight_layout()
+    plt.show()
+
+
+
+
+def plot_minbucket_importance(filename, min_bucket_levels, p):
+    
+    feature_names = [f"X{i+1}" for i in range(p)]
+
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+
+    for ax, prefix, ylabel in zip(axes,
+                                   ["corrected_mdi_bhq", "naive_mdi"],
+                                   ["Corrected MDI (BHQ)", "MDI"]):
+        importance_matrix = np.zeros((p, len(min_bucket_levels)))
+
+        for j, mb in enumerate(min_bucket_levels):
+            df = pd.read_csv(filename.format(prefix=prefix, mb=mb))
+            df["FeatureIdx"] = df["Feature"].str.extract(r"(\d+)").astype(int) - 1
+            df = df.set_index("FeatureIdx").sort_index()
+            importance_matrix[:, j] = df["Importance"].values
+
+        for i in range(p):
+            ax.plot(min_bucket_levels, importance_matrix[i], marker="o", label=feature_names[i])
+
+        ax.set_xlabel("Minimum leaf size")
+        ax.set_ylabel(ylabel)
+        ax.set_title(f"{ylabel} against min leaf size")
+        ax.legend(fontsize=8)
+        ax.grid(False)
+
+    plt.tight_layout()
+    plt.show()
 
 
 def compute_r_squared(forest_model, test_X, test_y):
@@ -101,12 +211,17 @@ def compute_forest_threshold(p_vals, alpha):
         if p <= (k * alpha) / (G * reshaping_constant):
             p_val_idx = k
 
-    if p_val_idx < G:
-        first_insignificant = pvals[p_val_idx]  # index starts from 0, so this is the next one after the final significant p-value
+    if p_val_idx == 0:
+        first_insignificant = 0
+    elif p_val_idx < G:
+        first_insignificant = pvals[p_val_idx] # index starts from 0, so this is the next one after the final significant p-value
     else:
         first_insignificant = None
 
+
+
     return first_insignificant
+
 
 
 # Plot table (feature index, #total splits #of splits with p-values < 0.05, #of splits with p-values > 0.05)
