@@ -1,7 +1,7 @@
 import numpy as np
 from scipy.interpolate import interp1d
 from scipy.stats import f
-from scipy.integrate import quad
+from scipy.integrate import quad_vec
 import time
 from utils import reconstruct_Y
 from utils import build_P0_P1_P2, compute_m, compute_comp, naive_conditional_cdf
@@ -39,6 +39,7 @@ class RRTree:
         split_occurred = False
 
         R_idx = np.arange(X.shape[0])
+        depth = 0
 
         while current_X.shape[0] >= max(self.min_samples_split, 2) and depth <= self.max_depth:
             result = self._select_split(current_X, current_y, R_idx, current_X.shape[1])
@@ -181,22 +182,23 @@ class RRTree:
 
         # The observed splits made using Y. We now split our reconstructed Y(r) and recompute the selection probabilities
         for split in self.selected_splits:
-
-            # The R_indexes when computing selection probabilities are not needed. (Left as _)
-            _, recon_y_left, X_right, recon_y_right, _, _ =  _split(X, y_reconstructed, current_R_idx, split["feature_index"], split["threshold"])
-            G = _calculate_information_gain(y_reconstructed, recon_y_left, recon_y_right) 
-            num =  (1/self.tau) * G
             
+            # Computing raw scores for all the available splits of particular depth
             raw_scores = []
             for threshold, feature_idx, in split["all_splits"]:
-                _, recon_y_left, X_right, recon_y_right, _, _ = _split(X, y_reconstructed, current_R_idx, feature_idx, threshold)
+                _, recon_y_left, X_right, recon_y_right, _, R_idx_right = _split(X, y_reconstructed, current_R_idx, feature_idx, threshold)
                 G = _calculate_information_gain(y_reconstructed, recon_y_left, recon_y_right)
                 raw_scores.append((1/self.tau) * G)
 
+            # The chosen split and its corresponding raw score
+            _, recon_y_left, X_right, recon_y_right, _, R_idx_right =  _split(X, y_reconstructed, current_R_idx, split["feature_index"], split["threshold"])
+            G = _calculate_information_gain(y_reconstructed, recon_y_left, recon_y_right) 
+            num =  (1/self.tau) * G
+            
             # Likewise subtracting the max to prevent overflow for small tau values. The ratio should still be the same.
             raw_scores = np.array(raw_scores)
             max_score = np.max(raw_scores)
-
+            
             num = np.exp(num - max_score)
             denom = np.sum(np.exp(raw_scores - max_score))
 
@@ -206,16 +208,21 @@ class RRTree:
             # Moving onto the right terminal region
             X = X_right
             y_reconstructed = recon_y_right
-
-        # I should modify here if I want all my p-values for every split.
-        # Use log to prevent underflow
-        selection_prob_array = np.array(selection_prob)
-        total_log_prob = np.sum(np.log(selection_prob_array))
-
-        # Get rid of log for final probability
-        final_prob = np.exp(total_log_prob)
+            current_R_idx = R_idx_right
          
-        return final_prob
+        # Converting list to array
+        selection_prob_array = np.array(selection_prob)
+
+        # Use log to prevent underflow
+        log_probs = np.log(selection_prob_array)
+
+        # Cumulative sum
+        cum_log_probs = np.cumsum(log_probs)
+
+        # Revert back to true probability
+        cum_probs = np.exp(cum_log_probs)
+         
+        return cum_probs
 
 
     # Computing cdf using the quad function 
@@ -223,44 +230,88 @@ class RRTree:
 
         def integrand(r):
             y_reconstructed =  reconstruct_Y(r, R0, R1, P2Y, T, m)
+
+            # Note this probability is an array. Hence, we need quad_vec function. NOT quad.
             probability = self.selection_prob(self.X, y_reconstructed)
             return f.pdf(r, 1, m-2) * probability
 
-        num = quad(integrand, 0, obs_r)[0]
-        den = quad(integrand, 0, np.inf)[0]
+        num = quad_vec(integrand, 0, obs_r)[0]
+        den = quad_vec(integrand, 0, np.inf)[0]
 
         return num / den
 
-    
     # Computing cdf using the interpolation method
-    def inter_conditional_cdf(self, obs_r, m, R0, R1, P2Y, T, grid_width = 25, ngrid=5000, ncoarse=50):
+    def inter_conditional_cdf(self, obs_r, m, R0, R1, P2Y, T, grid_width=150, ngrid=10000, ncoarse=1000):
 
         grid = np.linspace(0.00001, grid_width, ngrid)       # dense grid
         eval_grid = np.linspace(0.00001, grid_width, ncoarse)  # coarse grid
 
         log_prior = f.logpdf(x=grid, dfn = 1, dfd = (m - 2))
 
-        sel_probs = np.zeros(ncoarse)
+        # 2D Matrix for since sel_probs has been modified into an array.
+        # Replaced 'sel_probs = np.zeros(ncoarse)' with down below.
+        num_depths = len(self.selected_splits)
+        sel_probs_coarse = np.zeros((ncoarse, num_depths))
 
         for i, r in enumerate(eval_grid):
             y_reconstructed = reconstruct_Y(r, R0, R1, P2Y, T, m)
-            sel_prob = self.selection_prob(self.X, y_reconstructed)
-            sel_probs[i] = sel_prob
+            prob_vec = self.selection_prob(self.X, y_reconstructed)
+            sel_probs_coarse[i, :] = prob_vec
 
-        interpolation = interp1d(eval_grid, sel_probs,
-                            kind='quadratic',
+        interpolation = interp1d(eval_grid, sel_probs_coarse,
+                            kind='linear',
+                            axis = 0,
                             bounds_error=False,
                             fill_value='extrapolate')
-        sel_probs = interpolation(grid)
-        log_post = log_prior + np.log(sel_probs)
         
+        sel_probs_dense = interpolation(grid)
+
+        log_post = log_prior[:, np.newaxis] + np.log(sel_probs_dense)
+
+        # Exponentiate back to full probabilities        
         posterior = np.exp(log_post)
 
-        sum = 0
-        num = 0
-        for g in range(ngrid):
-            sum += posterior[g]
-            if grid[g] <= obs_r:
-                num += posterior[g]
-                
-        return num/sum
+        denom = np.sum(posterior, axis=0)
+
+        # Sum only the rows where 
+        num = np.sum(posterior[grid <= obs_r, :], axis=0)
+
+        return num / denom
+    
+    # Computing cdf using the interpolation method
+    def inter_conditional_cdf(self, obs_r, m, R0, R1, P2Y, T, grid_width = 40, ngrid=5000, ncoarse=200):
+
+        grid = np.linspace(0.00001, grid_width, ngrid)       # dense grid
+        eval_grid = np.linspace(0.00001, grid_width, ncoarse)  # coarse grid
+
+        log_prior = f.logpdf(x=grid, dfn = 1, dfd = (m - 2))
+
+        # 2D Matrix for since sel_probs has been modified into an array.
+        # Replaced 'sel_probs = np.zeros(ncoarse)' with down below.
+        num_depths = len(self.selected_splits)
+        sel_probs_coarse = np.zeros((ncoarse, num_depths))
+
+        for i, r in enumerate(eval_grid):
+            y_reconstructed = reconstruct_Y(r, R0, R1, P2Y, T, m)
+            prob_vec = self.selection_prob(self.X, y_reconstructed)
+            sel_probs_coarse[i, :] = prob_vec
+
+        interpolation = interp1d(eval_grid, sel_probs_coarse,
+                            kind='quadratic',
+                            axis = 0,
+                            bounds_error=False,
+                            fill_value='extrapolate')
+        
+        sel_probs_dense = interpolation(grid)
+
+        log_post = log_prior[:, np.newaxis] + np.log(sel_probs_dense)
+
+        # Exponentiate back to full probabilities        
+        posterior = np.exp(log_post)
+
+        denom = np.sum(posterior, axis=0)
+
+        # Sum only the rows where 
+        num = np.sum(posterior[grid <= obs_r, :], axis=0)
+
+        return num / denom
