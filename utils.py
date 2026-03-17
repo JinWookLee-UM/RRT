@@ -5,8 +5,151 @@ from scipy.stats import f
 import pickle
 import glob
 import os
+import pandas as pd
+
+def traverse_internal(node, result=None):
+    if result is None:
+        result = []
+    if node is None or node.terminal:
+        return result
+    result.append(node)
+    traverse_internal(node.left, result)
+    traverse_internal(node.right, result)
+    return result
+
+def compute_MDI(results, threshold):
+
+    # model.root from result
+    trees = [x[2] for x in results]
+
+    # Number of feature indexes
+    p = len(set(feat for x in results for feat in x[0]))
+    feature_importance = np.zeros(p)
+    corrected_feature_importance = np.zeros(p)
+
+    for tree in trees:
+        internal_nodes = traverse_internal(tree)
+        for node in internal_nodes:
+            feature_importance[node.feature_index] += node.impurity_decrease
+            if node.p_val < threshold:
+                corrected_feature_importance[node.feature_index] += node.impurity_decrease
+
+    feature_importance /= len(trees)
+    corrected_feature_importance /= len(trees)
+
+    fi = sorted(enumerate(feature_importance), key=lambda x: x[1], reverse=True)
+    cfi = sorted(enumerate(corrected_feature_importance), key=lambda x: x[1], reverse=True)
+
+    feature_names = [f"feature_{i+1}" for i in range(len(fi))]
+    
+    fi_df = pd.DataFrame({
+        "Feature": [feature_names[i] for i, _ in fi],
+        "Importance": [score for _, score in fi]
+    })
+
+    cfi_df = pd.DataFrame({
+        "Feature": [feature_names[i] for i, _ in cfi],
+        "Importance": [score for _, score in cfi]
+    })
+
+    print("MDI Feature Importance:")
+    print(fi_df.to_string(index=False))
+    print("\nCorrected MDI Feature Importance:")
+    print(cfi_df.to_string(index=False))
 
 
+
+def compute_threshold(results, alpha):
+    pvals_flat = [pval for x in results for pval in x[1]]
+    pvals = sorted(pvals_flat)
+    G = len(pvals)
+    reshaping_constant = sum(1/i for i in range(1, G+1))
+
+    p_val_idx = 0
+    for k, p in enumerate(pvals, 1):
+        if p <= (k * alpha) / (G * reshaping_constant):
+            p_val_idx = k
+
+    if p_val_idx < G:
+        first_insignificant = pvals[p_val_idx]  # index starts from 0, so this is the next one after the final significant p-value
+    else:
+        first_insignificant = None
+
+    return first_insignificant
+
+
+# Plot table (feature index, #total splits #of splits with p-values < 0.05, #of splits with p-values > 0.05)
+# QQ/ecdf plot 
+def plot_table(results, tau, threshold = 0.05):
+
+    features_flat = [feat for x in results for feat in x[0]]
+    pvals_flat = [pval for x in results for pval in x[1]]
+
+    unique_features = sorted(set(features_flat))
+
+    table_data = []
+    for feat in unique_features:
+        feat_pvals = [pval for f,pval in zip(features_flat,pvals_flat) if f==feat]
+        
+        total = len(feat_pvals)
+        below = sum(1 for p in feat_pvals if p < threshold)
+        above = sum(1 for p in feat_pvals if p >= threshold)
+        index = feat + 1
+        table_data.append([index,total, below, above])
+
+    df = pd.DataFrame(table_data,
+                      columns=["Feature Index", "Total Splits", f"P-value < {threshold}", f"P-value >= {threshold}"])
+
+    fig, ax = plt.subplots(figsize=(8, len(unique_features) * 0.5 + 1))
+    ax.axis("off")
+    table = ax.table(cellText=df.values, colLabels=df.columns, cellLoc="center", loc="center")
+    table.auto_set_font_size(False)
+    table.set_fontsize(10)
+    table.auto_set_column_width(col=list(range(len(df.columns))))
+    plt.title(f"Split by Feature -- tau={tau}")
+    plt.show()
+ 
+
+def plot(results, tau):
+        
+    p_vals = [pval for x in results for pval in x[1]]
+
+    #Empirical cdf
+    plt.figure(figsize=(8, 5))
+    sns.ecdfplot(p_vals, color="blue", label="p-values")
+    plt.plot([0, 1], [0, 1], linestyle="--", color="red", label="Expected (Uniform)")
+    plt.xlabel("P-value")
+    plt.ylabel("ECDF")
+    plt.title(f"Empirical CDF of P-values of all splits-- tau{tau}")
+    plt.legend()
+    plt.grid(True, linestyle="--", alpha=0.5)
+    plt.show()
+
+    # Q-Q Plot
+    plt.figure(figsize=(8, 5))
+    sorted_p_values= np.sort(p_vals)
+    theoretical_quantiles = np.linspace(0, 1, len(p_vals))
+
+    plt.plot(theoretical_quantiles, sorted_p_values, marker = ".", linestyle='', color="blue",
+            label="P-values")
+    plt.plot([0, 1], [0, 1], linestyle="--", color="red", label="Expected (Uniform)")
+    plt.xlabel("Theoretical Uniform Quantiles")
+    plt.ylabel("Empirical P-values")
+    plt.title(f"Q-Q Plot: P-values of all splits-- tau{tau}")
+    plt.legend()
+    plt.grid(True, linestyle="--", alpha=0.5)
+    plt.show()
+
+def get_path_to_root(node):
+    
+    path = []
+    current = node
+    
+    while current is not None:
+        path.append(current)
+        current = current.prev_node
+    
+    return path
 
 def _split(X, y, R_idx, feature_index, threshold):
     
@@ -65,43 +208,7 @@ def naive_conditional_cdf(obs_r, m):
     return f.cdf(obs_r, dfn=1, dfd=m-2)
 
 
-def plot(results, tau):
-        
-    quad_p = [x[0] for x in results]
-    inter_p = [x[1][-1] for x in results]
-    naive_p = [x[2] for x in results]
 
-    #Empirical cdf
-    plt.figure(figsize=(8, 5))
-    sns.ecdfplot(quad_p, color="blue", label="quad based p-values")
-    sns.ecdfplot(inter_p, color="orange", label="interpolation based p-values")
-    sns.ecdfplot(naive_p, color="green", label="naive p-values")
-    plt.plot([0, 1], [0, 1], linestyle="--", color="red", label="Expected (Uniform)")
-    plt.xlabel("P-value")
-    plt.ylabel("ECDF")
-    plt.title(f"Empirical CDF of P-values-- tau{tau}")
-    plt.legend()
-    plt.grid(True, linestyle="--", alpha=0.5)
-    plt.show()
-
-    # Q-Q Plot
-    plt.figure(figsize=(8, 5))
-    sorted_p_values_quad = np.sort(quad_p)
-    sorted_p_values_inter = np.sort(inter_p)
-    sorted_p_values_naive = np.sort(naive_p)
-    theoretical_quantiles = np.linspace(0, 1, len(results))
-
-    plt.plot(theoretical_quantiles, sorted_p_values_quad, marker = ".", linestyle='', color="blue",
-            label="quad based p-values")
-    plt.plot(theoretical_quantiles, sorted_p_values_inter, marker = ".", linestyle='', color="orange", label="interpolation based p-values")
-    plt.plot(theoretical_quantiles, sorted_p_values_naive, marker = ".", linestyle='', color="green", label="naive based p-values")
-    plt.plot([0, 1], [0, 1], linestyle="--", color="red", label="Expected (Uniform)")
-    plt.xlabel("Theoretical Uniform Quantiles")
-    plt.ylabel("Empirical P-values")
-    plt.title(f"Q-Q Plot: P-values-- tau{tau}")
-    plt.legend()
-    plt.grid(True, linestyle="--", alpha=0.5)
-    plt.show()
 
 
 

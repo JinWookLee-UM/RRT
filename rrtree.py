@@ -6,9 +6,27 @@ from scipy.special import logsumexp
 import time
 from utils import reconstruct_Y
 from utils import build_P0_P1_P2, compute_m, compute_comp, naive_conditional_cdf
-from utils import _split
+from utils import _split, get_path_to_root
 
-
+# Class TreeNode from CART.py
+class TreeNode:
+    def __init__(self, feature_index=None, threshold=None, pos=None,
+                 left=None, right=None, value=None, prev_branch=None,
+                 prev_node=None, membership=None, depth=0,
+                 randomization=None, sd_rand=1., terminal=None, impurity_decrease = None, p_val = None):
+        self.feature_index = feature_index  # Index of the feature to split on
+        self.threshold = threshold  # Threshold value to split on
+        self.left = left  # Left child node
+        self.right = right  # Right child node
+        self.prev_branch = prev_branch  # List of (j, s, e) depicting a previous branch
+        self.prev_node = prev_node
+        self.membership = membership
+        self.depth = depth
+        self.randomization = randomization
+        self.sd_rand = sd_rand
+        self.terminal = terminal
+        self.impurity_decrease = impurity_decrease
+        self.p_val = p_val
 
 class RRTree:
     def __init__(self, min_samples_split=2, max_depth=float('inf'),
@@ -20,6 +38,12 @@ class RRTree:
         self.min_proportion = min_proportion # Minimum leaf size proportional to number of samples in parent region
         self.min_bucket = min_bucket  #Absolute minimum leaf size
         self.tau = tau
+        self.terminal_nodes = []
+        self.terminal_parents = []
+        self.features = []
+        self.quad_p_values = []
+        self.inter_p_values = []
+        self.selected_split = {}
         self.selected_splits = []
 
     def fit(self, X, y):
@@ -29,62 +53,143 @@ class RRTree:
         self.n = X.shape[0]
         self.root = self._build_tree(X, y)
 
-
-    def _build_tree(self, X, y, depth=0):
+    # Build tree was modified using the idea of recursion from the CART.py algorithm
+    # The final node is the root node and from it you can get all the nodes all the way to the terminal nodes
+    def _build_tree(self, X, y, depth=0, R_idx=None, prev_branch=None):
+    
+        if R_idx is None:
+            R_idx = np.arange(X.shape[0])
         
-        current_X = X
-        current_y = y
-       
-        # Defined to account for when no splits ever occur and the return values are not assigned.
-        F_val_quad, F_val_inter, F_val_naive = None, None, None
-        time_quad, time_inter = 0, 0
-        split_occurred = False
+        if prev_branch is None:
+            prev_branch = []
 
-        R_idx = np.arange(X.shape[0])
-        depth = 0
+        if X.shape[0] < max(self.min_samples_split, 2) or depth >= self.max_depth:
+            cur_node = TreeNode(terminal=True, depth=depth, membership=R_idx,
+                                prev_branch=prev_branch)
+            self.terminal_nodes.append(cur_node)
+            return cur_node
 
-        while current_X.shape[0] >= max(self.min_samples_split, 2) and depth < self.max_depth:
-            result = self._select_split(current_X, current_y, R_idx)
+        result = self._select_split(X, y, R_idx)
 
-            # Branching will stop if split is invalid according to condition in _select_split
-            if result is None: 
-                break
+        if result is None:
+            cur_node = TreeNode(terminal=True, depth=depth, membership=R_idx,
+                                prev_branch=prev_branch)
+            self.terminal_nodes.append(cur_node)
+            return cur_node
+
+        X_left, y_left, R1_idx, X_right, y_right, R2_idx = result
+
+        feature_idx = self.selected_split["feature_index"]
+        threshold = self.selected_split["threshold"]
+
+        left_prev_branch = prev_branch.copy()
+        left_prev_branch.append([feature_idx, threshold, 0])  
+
+        right_prev_branch = prev_branch.copy()
+        right_prev_branch.append([feature_idx, threshold, 1])  
+
+        left_subtree = self._build_tree(X_left, y_left, depth + 1, R1_idx, left_prev_branch)
+        right_subtree = self._build_tree(X_right, y_right, depth + 1, R2_idx, right_prev_branch)
+
+        impurity_decrease = (len(y) / self.n) * np.var(y) - (len(y_left) / self.n) * np.var(y_left) - (len(y_right) / self.n) * np.var(y_right)
+
+        cur_node = TreeNode(
+            left=left_subtree,
+            right=right_subtree,
+            depth=depth,
+            terminal=False,
+            membership=R_idx,
+            prev_branch=prev_branch,
+            feature_index=feature_idx,
+            threshold=threshold,
+            impurity_decrease = impurity_decrease
+        )
+
+        left_subtree.prev_node = cur_node
+        right_subtree.prev_node = cur_node
+
+        if left_subtree.terminal and right_subtree.terminal:
+            self.terminal_parents.append(cur_node)
+
+        return cur_node
+
+
+    # Function for going through all nodes that have left and right child node
+    def traverse_internal(self, node=None, result=None):
+    
+        if node is None:
+            node = self.root
+        
+        if result is None:
+            result = []
+        
+        if node.terminal:
+            return result
+        
+        result.append(node)
+        
+        # Recursion
+        self.traverse_internal(node.left, result)
+        self.traverse_internal(node.right, result)
+        
+        return result
+
+    def compute_p_values(self):
+
+        internal_nodes = self.traverse_internal()
+
+        for node in internal_nodes:
+
+            self.selected_splits = []
+
+            # Index for left child node and right child node
+            R1_idx = node.left.membership
+            R2_idx = node.right.membership
+
+            # Building matrix
+            P0, P1, P2 = build_P0_P1_P2(self.n, R1_idx, R2_idx)
+
+            # Number of data points in node
+            m = compute_m(R1_idx, R2_idx)
+
+            # Build components for conditional density 
+            obs_r, T, R0, R1, P2Y = compute_comp(self.y, P0, P1, P2, m)
+
+            # Need to get all splits. Go through all prev_branch and get feature index, threshold until you reach parent node.
+            # Add all into self.selected_splits and reverse the order. You start from the top. 
+            path = get_path_to_root(node)
+            path = path[::-1] 
             
-            current_X, current_y, R_idx = result
-            split_occurred = True
-            depth = depth + 1
+            # Direction of current node is in .prev_branch of the node that comes after
+            for idx, i in enumerate(path):
+                if idx + 1 < len(path):
+                    direction = path[idx+1].prev_branch[-1][2]
+                else:
+                    direction = None
+
+                # Create list for selected_splits for the node
+                self.selected_splits.append({
+                        "feature_index": i.feature_index,
+                        "threshold": i.threshold,
+                        "direction": direction
+                    })    
+            
+            # CDF computed using quad
+            F_val_quad = self.quad_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
+
+            # Adding p-value to node
+            node.p_val = 1 - F_val_quad
+
+            # CDF computed using interpolation
+            # F_val_inter = self.inter_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
+
+            self.quad_p_values.append(1 - F_val_quad)
+            # self.inter_p_values.append(1 - F_val_inter)
+            self.features.append(node.feature_index)
 
 
-        final_split = self.selected_splits[-1]
-
-        # The final left child node is our terminal region of interest
-        R1_idx = final_split["R1_idx"]
-        R2_idx = final_split["R2_idx"] 
-
-        # Compute all components for pivot and test statistic
-        P0,P1,P2 = build_P0_P1_P2(self.n, R1_idx, R2_idx)
-        m = compute_m(R1_idx, R2_idx)
-        obs_r, T, R0, R1, P2Y = compute_comp(self.y, P0, P1, P2, m)              
-        
-        # CDF computed using quad
-        start_q = time.perf_counter()
-        F_val_quad = self.quad_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
-        end_q = time.perf_counter()
-        time_quad = end_q - start_q
-
-        # CDF computed using interpolation
-        start_i = time.perf_counter()
-        F_val_inter = self.inter_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
-        end_i = time.perf_counter()
-        time_inter = end_i - start_i
-        
-        # CDF computed with no correction 
-        F_val_naive = naive_conditional_cdf(obs_r, m)
-   
-        if not split_occurred:
-            return None
-
-        return [1-F_val_quad, 1-F_val_inter, 1-F_val_naive, time_quad, time_inter]
+            
+    
 
 
     def _compute_split_scores(self, X, y):
@@ -128,7 +233,6 @@ class RRTree:
                 sum_right -= y_val
                 sum_sq_right -= y_val**2
                 
-                # Deciding the split index (Assessing from index: start to index: end)
                 if X_sorted[i+1] == threshold:
                     continue
 
@@ -155,8 +259,6 @@ class RRTree:
     
     
     def _select_split(self, X, y, R_idx):
-              
-        selected_split = {}
 
         raw_scores, possible_splits = self._compute_split_scores(X, y)      
                 
@@ -178,27 +280,15 @@ class RRTree:
         threshold, feature_index = possible_splits[selected_idx]
         
         #Assigning selected feature_index
-        selected_split["feature_index"] = feature_index
+        self.selected_split["feature_index"] = feature_index
 
         #Assigning selected threshold
-        selected_split["threshold"] = threshold
+        self.selected_split["threshold"] = threshold
 
         #Assigning X and Y to selected left and right regions
         X_left, y_left, X_right, y_right, R1_idx, R2_idx= _split(X, y, R_idx, feature_index, threshold)
-        selected_split["X_left"] = X_left
-        selected_split["y_left"] = y_left
-        selected_split["X_right"] = X_right
-        selected_split["y_right"] = y_right
-        selected_split["R1_idx"] = R1_idx
-        selected_split["R2_idx"] = R2_idx
 
-        #Assigning threshold and feature_index tuple of all possible splits
-        selected_split["all_splits"] = possible_splits
-
-        self.selected_splits.append(selected_split)
-
-        # Continue to split on the leaf on the right
-        return X_right, y_right, R2_idx
+        return X_left, y_left, R1_idx, X_right, y_right, R2_idx
         
 
 
@@ -229,21 +319,30 @@ class RRTree:
             log_selection_probs.append(current_log_prob)
 
             # Continue the split
-            _, _, X_right, recon_y_right, _, R_idx_right =  _split(current_X, y_reconstructed, current_R_idx, split["feature_index"], split["threshold"])
+            X_left, y_left, X_right, y_right, R1_idx, R2_idx =  _split(current_X, y_reconstructed, current_R_idx, split["feature_index"], split["threshold"])
             
-            # The new parent region
-            current_X = X_right
-            y_reconstructed = recon_y_right
-            current_R_idx = R_idx_right
+            direction = split["direction"]
+
+            # If direction is 0, you go left
+            if direction == 0:
+                current_X = X_left
+                y_reconstructed = y_left
+                current_R_idx = R1_idx
+
+            # If direction is 1, you go right
+            else:
+                current_X = X_right
+                y_reconstructed = y_right
+                current_R_idx = R2_idx
                     
         # Converting to array for cumsum
         log_prob_array = np.array(log_selection_probs)
         
         # Cumulative sum to compute probabilities across each depth
-        cum_log_probs = np.cumsum(log_prob_array)
+        sum_log_probs = np.sum(log_prob_array)
         
         # Exponentiate to real probabilities
-        return np.exp(cum_log_probs)
+        return np.exp(sum_log_probs)
     
     # Computing cdf using the quad function 
     def quad_conditional_cdf(self, obs_r, m, R0, R1, P2Y, T):
@@ -252,7 +351,7 @@ class RRTree:
             y_reconstructed =  reconstruct_Y(r, R0, R1, P2Y, T, m)
 
             # Note I want the final probability: the cumsum of all probabilities. Quad_vec takes an array, but no equivalent argument for points
-            probability = self.selection_prob(self.X, y_reconstructed)[-1]
+            probability = self.selection_prob(self.X, y_reconstructed)
             return f.pdf(r, 1, m-2) * probability
 
         num = quad(integrand, 0, obs_r, points = [0])[0]
@@ -281,13 +380,11 @@ class RRTree:
         # F-density pre-correction
         f_den = f.logpdf(x=grid, dfn = 1, dfd = (m - 2))
 
-        num_depths = len(self.selected_splits)
-        sel_probs_coarse = np.zeros((ncoarse, num_depths))
+        sel_probs_coarse = np.zeros(ncoarse)
 
         for i, r in enumerate(eval_grid):
             y_reconstructed = reconstruct_Y(r, R0, R1, P2Y, T, m)
-            prob_vec = self.selection_prob(self.X, y_reconstructed)
-            sel_probs_coarse[i, :] = prob_vec
+            sel_probs_coarse[i] = self.selection_prob(self.X, y_reconstructed)
 
         interpolation = interp1d(eval_grid, sel_probs_coarse,
                             kind='linear',
@@ -297,17 +394,17 @@ class RRTree:
         
         sel_probs_dense = interpolation(grid)
 
-        corrected_prob = f_den[:, np.newaxis] + np.log(sel_probs_dense)      
+        corrected_prob = f_den + np.log(sel_probs_dense)   
         final_prob = np.exp(corrected_prob)
 
         # Instead of rectangles, use trapezoid to approximate area under the curve.
-        denom = np.trapezoid(final_prob, grid, axis=0)
+        denom = np.trapezoid(final_prob, grid)
 
         # Calculating numerator. 
         # If/else here is a safety check in case there is less than two points below obs_r. You need at least two points to compute area of trapezoid!
         if np.sum(grid <= obs_r) < 2: # If there is actually one or zero point here, area = 0.
             num = 0.0 
         else:  # Otherwise, calculate area from 0 to observed r
-            num = np.trapezoid(final_prob[grid <= obs_r, :], grid[grid <= obs_r], axis=0)
+            num = np.trapezoid(final_prob[grid <= obs_r], grid[grid <= obs_r])
 
-        return num / denom
+        return (num / denom)
