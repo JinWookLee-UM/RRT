@@ -228,18 +228,37 @@ class ExpoTree:
         return y_reconstructed
 
     def selection_prob(self, X, y_reconstructed, selected_split):
-        X_left, recon_y_left, X_right, recon_y_right, R1_idx, R2_idx = self._split(X, y_reconstructed, 
-                                                                                selected_split["feature_index"], selected_split["threshold"])
-        G = self._calculate_information_gain(y_reconstructed, recon_y_left, recon_y_right) 
-        num =  np.exp((1/self.tau) * G)
-        denom = 0.0
-        for feature_idx, threshold in selected_split["unselected"]:
-            X_left, recon_y_left, X_right, recon_y_right, R1_idx, R2_idx = self._split(X, y_reconstructed, feature_idx, threshold)
-            G = self._calculate_information_gain(y_reconstructed, recon_y_left, recon_y_right)
-            denom += np.exp((1/self.tau) * G)
-        
+        # Build list of all candidate splits: selected + unselected
+        all_candidates = [(selected_split["feature_index"], selected_split["threshold"])] \
+                        + selected_split["unselected"]
 
-        return num/denom 
+        gains = []
+        for feature_idx, threshold in all_candidates:
+            X_left, recon_y_left, X_right, recon_y_right, R1_idx, R2_idx = \
+                self._split(X, y_reconstructed, feature_idx, threshold)
+            # If split is degenerate, give very low gain
+            if len(recon_y_left) == 0 or len(recon_y_right) == 0:
+                gains.append(-1e6)
+                continue
+            G = self._calculate_information_gain(y_reconstructed, recon_y_left, recon_y_right)
+            gains.append(G / self.tau)
+
+        gains = np.array(gains, dtype=float)
+
+        # log-sum-exp stabilization
+        max_g = np.max(gains)
+        stable = np.exp(np.clip(gains - max_g, -50, 50))
+        Z = np.sum(stable)
+
+        if not np.isfinite(Z) or Z <= 0:
+            # fall back to uniform if everything blew up
+            return 1.0 / len(all_candidates)
+
+        probs = stable / Z
+
+        # probability of the originally selected split is the first element
+        return probs[0]
+
             
         
 
@@ -283,10 +302,18 @@ class ExpoTree:
                             kind='quadratic',
                             bounds_error=False,
                             fill_value='extrapolate')
+     
         sel_probs = interpolation(grid)
 
+        
+        sel_probs = np.where(np.isfinite(sel_probs), sel_probs, 0.0)
+        sel_probs = np.clip(sel_probs, 1e-12, 1.0)
+
         log_post = log_prior + np.log(sel_probs)
+
+        log_post -= np.max(log_post)
         posterior = np.exp(log_post)
+
 
         sum = 0
         num = 0
