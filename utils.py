@@ -16,14 +16,6 @@ def _split(X, y, R_idx, feature_index, threshold):
     return X[left_reg], y[left_reg], X[right_reg], y[right_reg], R_idx[left_reg], R_idx[right_reg]
 
 
-def _calculate_information_gain(y, y_left, y_right):
-    
-    var_total = np.var(y) * len(y)
-    var_left = np.var(y_left) * len(y_left)
-    var_right = np.var(y_right) * len(y_right)
-
-    return (var_total - (var_left + var_right))/ np.sqrt(len(y))
-
 def build_P0_P1_P2(n, R1_idx, R2_idx):
 
     #P0 matrix
@@ -75,7 +67,7 @@ def naive_conditional_cdf(obs_r, m):
 
 def plot(results, tau):
         
-    quad_p = [x[0][-1] for x in results]
+    quad_p = [x[0] for x in results]
     inter_p = [x[1][-1] for x in results]
     naive_p = [x[2] for x in results]
 
@@ -112,88 +104,8 @@ def plot(results, tau):
     plt.show()
 
 
-def plot_time_comparison(results, tau):
-    
-    time_quad = np.array([x[3] for x in results])
-    time_inter = np.array([x[4] for x in results])
-    
-    plt.figure(figsize=(7, 7))
-
-    plt.scatter(time_quad, time_inter, color='purple', alpha=0.5, s=10)
-
-    # Drawing the diagonal line. We expect the points to fall below this line since quad takes longer.
-    min_val = min(np.min(time_quad), np.min(time_inter))
-    max_val = max(np.max(time_quad), np.max(time_inter))
-    plt.plot([min_val, max_val], [min_val, max_val], 'r--')
-    
-    plt.xlabel("Quad Time (seconds)")
-    plt.ylabel("Interpolation Time (seconds)")
-    plt.title(f"Execution time comparison (Tau={tau})")
-    plt.legend()
-    plt.grid(True, linestyle="--", alpha=0.3, which="both") 
-
-    plt.tight_layout()
-    plt.show()
 
 
-def plot_histo_diff(results, tau):
-
-    quad_p = np.array([x[0][-1] for x in results])
-    inter_p = np.array([x[1][-1] for x in results])
-    
-    differences = quad_p - inter_p
-
-    plt.figure(figsize=(8, 5))
-    sns.histplot(differences, bins=50, color="purple", alpha=0.6)
-
-    plt.title(f"P-value Difference (Quad - Interp) for Tau={tau}")
-    plt.xlabel("P-value Difference")
-    plt.ylabel("Frequency")
-    plt.legend()
-    plt.grid(True, linestyle="--", alpha=0.3)
-    
-    plt.tight_layout()
-    plt.show()
-
-
-def plot_layers_quad(results, tau):
-
-    quad_p_list = [x[0] for x in results]
-
-    if not quad_p_list:
-        print("No valid results to plot.")
-        return
-
-    # Determin max depth of the grown tree
-    max_depth = max(len(p_arr) for p_arr in quad_p_list)
-
-    plt.figure(figsize=(10, 6))
-
-    # Prepare enough color palettes for the number of splits
-    palette = sns.color_palette("viridis", max_depth)
-
-    for depth in range(max_depth):
-        
-        # Each simulation will have differing depths
-        p_vals = [p_val[depth] for p_val in quad_p_list if len(p_val) > depth]
-
-        if p_vals:
-            sns.ecdfplot(
-                p_vals, 
-                color=palette[depth], 
-                label=f"Depth {depth + 1} (n={len(p_vals)})"
-            )
-
-    # This is the expected uniform line
-    plt.plot([0, 1], [0, 1], linestyle="--", color="red", label="Expected (Uniform)")
-
-    plt.xlabel("P-value")
-    plt.ylabel("ECDF")
-    plt.title(f"Empirical CDF of Quad P_values at each split (tau={tau})")
-    plt.legend()
-    plt.grid(True, linestyle="--", alpha=0.5)
-    plt.tight_layout()
-    plt.show()
 
 def plot_layers_inter(results, tau):
 
@@ -205,22 +117,22 @@ def plot_layers_inter(results, tau):
 
     # Determin max depth of the grown tree
     max_depth = max(len(p_arr) for p_arr in inter_p_list)
+    trees = [p_arr for p_arr in inter_p_list if len(p_arr) == max_depth]
 
     plt.figure(figsize=(10, 6))
 
     # Prepare enough color palettes for the number of splits
     palette = sns.color_palette("viridis", max_depth)
 
-    for depth in range(max_depth):
-
-        p_vals = [p_val[depth] for p_val in inter_p_list if len(p_val) > depth]
-
-        if p_vals:
-            sns.ecdfplot(
-                p_vals, 
-                color=palette[depth], 
-                label=f"Depth {depth + 1} (n={len(p_vals)})"
-            )
+    for layer in range(max_depth):
+        
+        # Collect p-values from each layer and plot ecdf
+        p_vals = [tree[layer] for tree in trees]
+        sns.ecdfplot(
+            p_vals, 
+            color=palette[layer], 
+            label=f"Split {layer + 1} (n={len(p_vals)})"
+        )
 
     # This is the expected uniform line
     plt.plot([0, 1], [0, 1], linestyle="--", color="red", label="Expected (Uniform)")
@@ -233,6 +145,7 @@ def plot_layers_inter(results, tau):
     plt.tight_layout()
     plt.show()
    
+
 
 def quad_all_tau_comparison():
     
@@ -256,7 +169,7 @@ def quad_all_tau_comparison():
             results = pickle.load(f)
                     
         # Extract final split p-value 
-        final_p_values = [x[0][-1] for x in results]
+        final_p_values = [float(x[0]) for x in results]
         
         # Add to dictionary
         p_values[tau_val] = final_p_values
@@ -285,11 +198,12 @@ def quad_all_tau_comparison():
 
     plt.xlabel("P-value", fontsize=12)
     plt.ylabel("ECDF", fontsize=12)
-    plt.title("Comparison of P-values at Final Split Across Different Tau Levels", fontsize=14)
+    plt.title("Comparison of quad based P-values at Final Split Across Different Tau Levels", fontsize=14)
     plt.legend(title="Tau Parameter")
     plt.grid(True, linestyle="--", alpha=0.5)
     plt.tight_layout()
     plt.show()
+
 
 def inter_all_tau_comparison():
     
@@ -342,8 +256,53 @@ def inter_all_tau_comparison():
 
     plt.xlabel("P-value", fontsize=12)
     plt.ylabel("ECDF", fontsize=12)
-    plt.title("Comparison of P-values at Final Split Across Different Tau Levels", fontsize=14)
+    plt.title("Comparison of Interpolation based P-values at Final Split Across Different Tau Levels", fontsize=14)
     plt.legend(title="Tau Parameter")
     plt.grid(True, linestyle="--", alpha=0.5)
+    plt.tight_layout()
+    plt.show()
+
+def plot_time_comparison(results, tau):
+    
+    time_quad = np.array([x[3] for x in results])
+    time_inter = np.array([x[4] for x in results])
+    
+    plt.figure(figsize=(7, 7))
+
+    plt.scatter(time_quad, time_inter, color='purple', alpha=0.5, s=10)
+
+    # Drawing the diagonal line. We expect the points to fall below this line since quad takes longer.
+    min_val = min(np.min(time_quad), np.min(time_inter))
+    max_val = max(np.max(time_quad), np.max(time_inter))
+    plt.plot([min_val, max_val], [min_val, max_val], 'r--')
+    
+    plt.xlabel("Quad Time (seconds)")
+    plt.ylabel("Interpolation Time (seconds)")
+    plt.title(f"Execution time comparison (Tau={tau})")
+    plt.legend()
+    plt.grid(True, linestyle="--", alpha=0.3, which="both") 
+
+    plt.tight_layout()
+    plt.show()
+
+
+def plot_histo_diff(results, tau):
+
+    quad_p = np.array([x[0] for x in results])
+
+    # Sometimes an error occurs where the tree splits once and the list simply turns into float
+    inter_p = np.array([np.atleast_1d(x[1])[-1] for x in results])
+    
+    differences = quad_p - inter_p
+
+    plt.figure(figsize=(8, 5))
+    sns.histplot(differences, bins=100, color="purple", alpha=0.6)
+
+    plt.title(f"P-value Difference (Quad - Interp) for Tau={tau}")
+    plt.xlabel("P-value Difference")
+    plt.ylabel("Frequency")
+    plt.legend()
+    plt.grid(True, linestyle="--", alpha=0.3)
+    
     plt.tight_layout()
     plt.show()

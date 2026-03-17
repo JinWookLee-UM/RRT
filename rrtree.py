@@ -1,13 +1,14 @@
 import numpy as np
 from scipy.interpolate import interp1d
 from scipy.stats import f
-from scipy.integrate import quad_vec
+from scipy.integrate import quad
 from scipy.special import logsumexp
 import time
 from utils import reconstruct_Y
 from utils import build_P0_P1_P2, compute_m, compute_comp, naive_conditional_cdf
 from utils import _split
 
+# %%
 
 class RRTree:
     def __init__(self, min_samples_split=2, max_depth=float('inf'),
@@ -42,7 +43,7 @@ class RRTree:
         R_idx = np.arange(X.shape[0])
         depth = 0
 
-        while current_X.shape[0] >= max(self.min_samples_split, 2) and depth <= self.max_depth:
+        while current_X.shape[0] >= max(self.min_samples_split, 2) and depth < self.max_depth:
             result = self._select_split(current_X, current_y, R_idx)
 
             # Branching will stop if split is invalid according to condition in _select_split
@@ -64,9 +65,6 @@ class RRTree:
         P0,P1,P2 = build_P0_P1_P2(self.n, R1_idx, R2_idx)
         m = compute_m(R1_idx, R2_idx)
         obs_r, T, R0, R1, P2Y = compute_comp(self.y, P0, P1, P2, m)              
-
-        # Improvement: Currently computes cdf for right-most terminal region. 
-        # Modify to record all p-values for every split made by tree.
         
         # CDF computed using quad
         start_q = time.perf_counter()
@@ -82,7 +80,7 @@ class RRTree:
         
         # CDF computed with no correction 
         F_val_naive = naive_conditional_cdf(obs_r, m)
-        
+   
         if not split_occurred:
             return None
 
@@ -223,7 +221,7 @@ class RRTree:
                 if feature == split["feature_index"] and np.isclose(threshold, split["threshold"]):
                     chosen_score = score
                     break
-            
+    
             # Put log over the selection probability
             current_log_prob = chosen_score - logsumexp(raw_scores)
             
@@ -247,37 +245,42 @@ class RRTree:
         # Exponentiate to real probabilities
         return np.exp(cum_log_probs)
     
-
     # Computing cdf using the quad function 
     def quad_conditional_cdf(self, obs_r, m, R0, R1, P2Y, T):
 
         def integrand(r):
             y_reconstructed =  reconstruct_Y(r, R0, R1, P2Y, T, m)
 
-            # Note this probability is an array. Hence, we need quad_vec function. NOT quad.
-            probability = self.selection_prob(self.X, y_reconstructed)
+            # Note I want the final probability: the cumsum of all probabilities. Quad_vec takes an array, but no equivalent argument for points
+            probability = self.selection_prob(self.X, y_reconstructed)[-1]
             return f.pdf(r, 1, m-2) * probability
 
-        num = quad_vec(integrand, 0, obs_r)[0]
-        den = quad_vec(integrand, 0, np.inf)[0]
+        num = quad(integrand, 0, obs_r, points = [0])[0]
+
+        # Separate denominator. Best to let quad compute the singularity and asymptotic tail separately.
+        den_1 = quad(integrand, 0, 1, points=[0])[0]
+        den_2 = quad(integrand, 1, np.inf)[0]
+        den = den_1 + den_2
 
         return num / den
 
     # Computing cdf using the interpolation method
     def inter_conditional_cdf(self, obs_r, m, R0, R1, P2Y, T, grid_width=150, ngrid=10000, ncoarse=1000):
 
-        # FIX 1: Use a Squared-Grid to sample the singularity at 0 densely
-        # This puts way more points near 0, and fewer points near 150
+        # Using a squared grid to assign more points near zero and less to the right. The density goes to infinity at zero
         sqrt_grid = np.linspace(np.sqrt(0.00001), np.sqrt(grid_width), ngrid)
         grid = sqrt_grid ** 2  
         
-        # Coarse grid can remain linear or also be squared (linear is usually fine for the coarse selection prob)
-        sqrt_eval = np.linspace(np.sqrt(0.00001), np.sqrt(grid_width), ncoarse)
-        eval_grid = sqrt_eval ** 2
+        # linear coarse grid
+        eval_grid = np.linspace(0.00001, grid_width, ncoarse)
 
-        log_prior = f.logpdf(x=grid, dfn = 1, dfd = (m - 2))
+        # squared coarse grid
+        # sqrt_eval = np.linspace(np.sqrt(0.00001), np.sqrt(grid_width), ncoarse)
+        # eval_grid = sqrt_eval ** 2
+        
+        # F-density pre-correction
+        f_den = f.logpdf(x=grid, dfn = 1, dfd = (m - 2))
 
-        # ... (Your existing loop for sel_probs_coarse is fine) ...
         num_depths = len(self.selected_splits)
         sel_probs_coarse = np.zeros((ncoarse, num_depths))
 
@@ -286,7 +289,6 @@ class RRTree:
             prob_vec = self.selection_prob(self.X, y_reconstructed)
             sel_probs_coarse[i, :] = prob_vec
 
-        # ... (Your existing Interpolation is fine - KEEP LINEAR) ...
         interpolation = interp1d(eval_grid, sel_probs_coarse,
                             kind='linear',
                             axis = 0,
@@ -295,23 +297,17 @@ class RRTree:
         
         sel_probs_dense = interpolation(grid)
 
-        log_post = log_prior[:, np.newaxis] + np.log(sel_probs_dense)      
-        posterior = np.exp(log_post)
+        corrected_prob = f_den[:, np.newaxis] + np.log(sel_probs_dense)      
+        final_prob = np.exp(corrected_prob)
 
-        # FIX 2: Use Trapezoidal Integration instead of Sum
-        # Since 'grid' is not uniform, we MUST use trapz to account for dx
-        
-        # Calculate denominator (Total Area)
-        denom = np.trapezoid(posterior, grid, axis=0)
+        # Instead of rectangles, use trapezoid to approximate area under the curve.
+        denom = np.trapezoid(final_prob, grid, axis=0)
 
-        # Calculate numerator (Area up to obs_r)
-        # We need to mask the array AND the grid to integrate properly
-        mask = grid <= obs_r
-        if np.sum(mask) < 2:
-            num = 0.0 # Handle edge case where obs_r is tiny
-        else:
-            num = np.trapezoid(posterior[mask, :], grid[mask], axis=0)
+        # Calculating numerator. 
+        # If/else here is a safety check in case there is less than two points below obs_r. You need at least two points to compute area of trapezoid!
+        if np.sum(grid <= obs_r) < 2: # If there is actually one or zero point here, area = 0.
+            num = 0.0 
+        else:  # Otherwise, calculate area from 0 to observed r
+            num = np.trapezoid(final_prob[grid <= obs_r, :], grid[grid <= obs_r], axis=0)
 
         return num / denom
-    
-    
