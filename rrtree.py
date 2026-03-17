@@ -2,10 +2,11 @@ import numpy as np
 from scipy.interpolate import interp1d
 from scipy.stats import f
 from scipy.integrate import quad_vec
+from scipy.special import logsumexp
 import time
 from utils import reconstruct_Y
 from utils import build_P0_P1_P2, compute_m, compute_comp, naive_conditional_cdf
-from utils import _split, _calculate_information_gain
+from utils import _split
 
 
 class RRTree:
@@ -42,14 +43,14 @@ class RRTree:
         depth = 0
 
         while current_X.shape[0] >= max(self.min_samples_split, 2) and depth <= self.max_depth:
-            result = self._select_split(current_X, current_y, R_idx, current_X.shape[1])
+            result = self._select_split(current_X, current_y, R_idx)
 
             # Branching will stop if split is invalid according to condition in _select_split
             if result is None: 
                 break
             
             current_X, current_y, R_idx = result
-            split_occured = True
+            split_occurred = True
             depth = depth + 1
 
 
@@ -87,73 +88,101 @@ class RRTree:
 
         return [1-F_val_quad, 1-F_val_inter, 1-F_val_naive, time_quad, time_inter]
 
+
+    def _compute_split_scores(self, X, y):
+
+        n_total = len(y)
+        sum_total = np.sum(y)
+        sum_sq_total = np.sum(y**2)
+        sse_total = sum_sq_total - (sum_total**2 / n_total)
+        
+        raw_scores = []
+        possible_splits = []
+
+        # Loop through each feature
+        for feature_index in range(X.shape[1]):
+            
+            # Sort data by feature
+            sort_idx = np.argsort(X[:, feature_index])
+            X_sorted = X[sort_idx, feature_index]
+            y_sorted = y[sort_idx]
+            
+            # Initialize sums
+            n_left = 0
+            sum_left = 0.0
+            sum_sq_left = 0.0
+            
+            n_right = n_total
+            sum_right = sum_total
+            sum_sq_right = sum_sq_total
+
+            # Scan through sorted values
+            for i in range(n_total - 1):
+                y_val = y_sorted[i]
+                threshold = X_sorted[i]
+                
+                # Incremental Update
+                n_left += 1
+                sum_left += y_val
+                sum_sq_left += y_val**2
+                
+                n_right -= 1
+                sum_right -= y_val
+                sum_sq_right -= y_val**2
+                
+                # Deciding the split index (Assessing from index: start to index: end)
+                if X_sorted[i+1] == threshold:
+                    continue
+
+                if self.min_bucket is not None:
+                    if n_left < self.min_bucket or n_right < self.min_bucket:
+                        continue
+                else:
+                    min_samples = int(np.floor(n_total * self.min_proportion))
+                    if n_left < min_samples or n_right < min_samples:
+                        continue
+                
+                # Computing left and right child node's sum of squared errors
+                sse_left = sum_sq_left - (sum_left**2 / n_left)
+                sse_right = sum_sq_right - (sum_right**2 / n_right)
+
+                # Calculating information gain
+                gain = (sse_total - (sse_left + sse_right)) / np.sqrt(n_total)
+                score = (1/self.tau) * gain
+                
+                raw_scores.append(score)
+                possible_splits.append((threshold, feature_index))
+                
+        return raw_scores, possible_splits
     
-    def _select_split(self, X, y, R_idx, num_features):
+    
+    def _select_split(self, X, y, R_idx):
               
         selected_split = {}
-        num_sample = X.shape[0]
-        min_proportion = self.min_proportion
-        idxs = []
-        scores = []
-        
-        # Override min_proportion if min_bucket is set (min_bucket takes priority)
-        # Deciding the split index (Assessing from index: start to index: end)
-        if self.min_bucket is not None:
-            start = self.min_bucket - 1
-            end = num_sample - self.min_bucket
-        else:
-            start = int(np.floor(num_sample * min_proportion)) - 1
-            end = num_sample - int(np.floor(num_sample * min_proportion)) 
 
-        # Evaluating over each split
-        for feature_index in range(num_features):
-            feature_values = X[:, feature_index]
-            feature_values_sorted = feature_values.copy()
-            feature_values_sorted.sort()
-            
-            for i in range(start, end):
-                threshold = feature_values_sorted[i]
-                X_left, y_left, X_right, y_right, R1_idx, R2_idx = _split(X, y, R_idx, feature_index, threshold)
-
-                # Making sure leaves have minimum number of samples
-                if self.min_bucket is not None:
-                    check = (len(X_left) >= self.min_bucket) and (len(X_right) >= self.min_bucket)
-                else: 
-                    min_left  = int(np.floor(num_sample * self.min_proportion))
-                    min_right = int(np.floor(num_sample * self.min_proportion))
-                    check = (len(X_left) >= min_left) and (len(X_right) >= min_right)
-
-                if not check:
-                    continue
-                    
-                idx = (threshold, feature_index)  
-                G_f_i = _calculate_information_gain(y, y_left, y_right)
-                score = (1/self.tau) * G_f_i
-                scores.append(score)
-                idxs.append(idx)
-
+        raw_scores, possible_splits = self._compute_split_scores(X, y)      
+                
         # This will lead to ending _build_tree
-        if len(scores) == 0:
+        if not raw_scores:
             return None
             
         # Subtract max to make sure the score does not go into overflow. Ended up happening for very small tau value (0.01)
-        raw_scores = np.array(scores)
+        raw_scores = np.array(raw_scores)
         max_score = np.max(raw_scores) 
         stable_scores = np.exp(raw_scores - max_score)
         scores_norm = stable_scores / np.sum(stable_scores)
 
-        #Use this index to select split.
-        index = range(len(idxs))
+        # Selecting the split
+        idxs = np.arange(len(possible_splits))
+        selected_idx = np.random.choice(idxs, p=scores_norm)
 
-        #Selecting the split 
-        selected_split_idx = np.random.choice(index,1,p=scores_norm)[0]
+        # Retrieving threshold and feature index for chosen split
+        threshold, feature_index = possible_splits[selected_idx]
         
         #Assigning selected feature_index
-        feature_index = idxs[selected_split_idx][1]
         selected_split["feature_index"] = feature_index
 
         #Assigning selected threshold
-        threshold = idxs[selected_split_idx][0] 
         selected_split["threshold"] = threshold
 
         #Assigning X and Y to selected left and right regions
@@ -166,7 +195,7 @@ class RRTree:
         selected_split["R2_idx"] = R2_idx
 
         #Assigning threshold and feature_index tuple of all possible splits
-        selected_split["all_splits"] = idxs
+        selected_split["all_splits"] = possible_splits
 
         self.selected_splits.append(selected_split)
 
@@ -176,54 +205,48 @@ class RRTree:
 
 
     def selection_prob(self, X, y_reconstructed):
-
-        selection_prob = []
+        
+        log_selection_probs = []
+        current_X = X
         current_R_idx = np.arange(X.shape[0])
 
-        # The observed splits made using Y. We now split our reconstructed Y(r) and recompute the selection probabilities
         for split in self.selected_splits:
             
-            # Computing raw scores for all the available splits of particular depth
-            raw_scores = []
-            for threshold, feature_idx, in split["all_splits"]:
-                _, recon_y_left, X_right, recon_y_right, _, R_idx_right = _split(X, y_reconstructed, current_R_idx, feature_idx, threshold)
-                G = _calculate_information_gain(y_reconstructed, recon_y_left, recon_y_right)
-                raw_scores.append((1/self.tau) * G)
+            # Recalculate all scores and possible splits based on reconstructed Y
+            raw_scores, possible_splits = self._compute_split_scores(current_X, y_reconstructed)
 
-            # The chosen split and its corresponding raw score
-            _, recon_y_left, X_right, recon_y_right, _, R_idx_right =  _split(X, y_reconstructed, current_R_idx, split["feature_index"], split["threshold"])
-            G = _calculate_information_gain(y_reconstructed, recon_y_left, recon_y_right) 
-            num =  (1/self.tau) * G
+            # Initialize the selection score            
+            chosen_score = None
             
-            # Likewise subtracting the max to prevent overflow for small tau values. The ratio should still be the same.
-            raw_scores = np.array(raw_scores)
-            max_score = np.max(raw_scores)
+            # Locate the split and compute the selection probability 
+            for score, (threshold, feature) in zip(raw_scores, possible_splits):
+                if feature == split["feature_index"] and np.isclose(threshold, split["threshold"]):
+                    chosen_score = score
+                    break
             
-            num = np.exp(num - max_score)
-            denom = np.sum(np.exp(raw_scores - max_score))
+            # Put log over the selection probability
+            current_log_prob = chosen_score - logsumexp(raw_scores)
+            
+            # Add it to the list of p-values for each depth
+            log_selection_probs.append(current_log_prob)
 
-            # Save the selection probabilities
-            selection_prob.append(num/denom)
-
-            # Moving onto the right terminal region
-            X = X_right
+            # Continue the split
+            _, _, X_right, recon_y_right, _, R_idx_right =  _split(current_X, y_reconstructed, current_R_idx, split["feature_index"], split["threshold"])
+            
+            # The new parent region
+            current_X = X_right
             y_reconstructed = recon_y_right
             current_R_idx = R_idx_right
-         
-        # Converting list to array
-        selection_prob_array = np.array(selection_prob)
-
-        # Use log to prevent underflow
-        log_probs = np.log(selection_prob_array)
-
-        # Cumulative sum
-        cum_log_probs = np.cumsum(log_probs)
-
-        # Revert back to true probability
-        cum_probs = np.exp(cum_log_probs)
-         
-        return cum_probs
-
+                    
+        # Converting to array for cumsum
+        log_prob_array = np.array(log_selection_probs)
+        
+        # Cumulative sum to compute probabilities across each depth
+        cum_log_probs = np.cumsum(log_prob_array)
+        
+        # Exponentiate to real probabilities
+        return np.exp(cum_log_probs)
+    
 
     # Computing cdf using the quad function 
     def quad_conditional_cdf(self, obs_r, m, R0, R1, P2Y, T):
@@ -243,13 +266,18 @@ class RRTree:
     # Computing cdf using the interpolation method
     def inter_conditional_cdf(self, obs_r, m, R0, R1, P2Y, T, grid_width=150, ngrid=10000, ncoarse=1000):
 
-        grid = np.linspace(0.00001, grid_width, ngrid)       # dense grid
-        eval_grid = np.linspace(0.00001, grid_width, ncoarse)  # coarse grid
+        # FIX 1: Use a Squared-Grid to sample the singularity at 0 densely
+        # This puts way more points near 0, and fewer points near 150
+        sqrt_grid = np.linspace(np.sqrt(0.00001), np.sqrt(grid_width), ngrid)
+        grid = sqrt_grid ** 2  
+        
+        # Coarse grid can remain linear or also be squared (linear is usually fine for the coarse selection prob)
+        sqrt_eval = np.linspace(np.sqrt(0.00001), np.sqrt(grid_width), ncoarse)
+        eval_grid = sqrt_eval ** 2
 
         log_prior = f.logpdf(x=grid, dfn = 1, dfd = (m - 2))
 
-        # 2D Matrix for since sel_probs has been modified into an array.
-        # Replaced 'sel_probs = np.zeros(ncoarse)' with down below.
+        # ... (Your existing loop for sel_probs_coarse is fine) ...
         num_depths = len(self.selected_splits)
         sel_probs_coarse = np.zeros((ncoarse, num_depths))
 
@@ -258,6 +286,7 @@ class RRTree:
             prob_vec = self.selection_prob(self.X, y_reconstructed)
             sel_probs_coarse[i, :] = prob_vec
 
+        # ... (Your existing Interpolation is fine - KEEP LINEAR) ...
         interpolation = interp1d(eval_grid, sel_probs_coarse,
                             kind='linear',
                             axis = 0,
@@ -266,52 +295,23 @@ class RRTree:
         
         sel_probs_dense = interpolation(grid)
 
-        log_post = log_prior[:, np.newaxis] + np.log(sel_probs_dense)
-
-        # Exponentiate back to full probabilities        
+        log_post = log_prior[:, np.newaxis] + np.log(sel_probs_dense)      
         posterior = np.exp(log_post)
 
-        denom = np.sum(posterior, axis=0)
+        # FIX 2: Use Trapezoidal Integration instead of Sum
+        # Since 'grid' is not uniform, we MUST use trapz to account for dx
+        
+        # Calculate denominator (Total Area)
+        denom = np.trapezoid(posterior, grid, axis=0)
 
-        # Sum only the rows where 
-        num = np.sum(posterior[grid <= obs_r, :], axis=0)
+        # Calculate numerator (Area up to obs_r)
+        # We need to mask the array AND the grid to integrate properly
+        mask = grid <= obs_r
+        if np.sum(mask) < 2:
+            num = 0.0 # Handle edge case where obs_r is tiny
+        else:
+            num = np.trapezoid(posterior[mask, :], grid[mask], axis=0)
 
         return num / denom
     
-    # Computing cdf using the interpolation method
-    def inter_conditional_cdf(self, obs_r, m, R0, R1, P2Y, T, grid_width = 40, ngrid=5000, ncoarse=200):
-
-        grid = np.linspace(0.00001, grid_width, ngrid)       # dense grid
-        eval_grid = np.linspace(0.00001, grid_width, ncoarse)  # coarse grid
-
-        log_prior = f.logpdf(x=grid, dfn = 1, dfd = (m - 2))
-
-        # 2D Matrix for since sel_probs has been modified into an array.
-        # Replaced 'sel_probs = np.zeros(ncoarse)' with down below.
-        num_depths = len(self.selected_splits)
-        sel_probs_coarse = np.zeros((ncoarse, num_depths))
-
-        for i, r in enumerate(eval_grid):
-            y_reconstructed = reconstruct_Y(r, R0, R1, P2Y, T, m)
-            prob_vec = self.selection_prob(self.X, y_reconstructed)
-            sel_probs_coarse[i, :] = prob_vec
-
-        interpolation = interp1d(eval_grid, sel_probs_coarse,
-                            kind='quadratic',
-                            axis = 0,
-                            bounds_error=False,
-                            fill_value='extrapolate')
-        
-        sel_probs_dense = interpolation(grid)
-
-        log_post = log_prior[:, np.newaxis] + np.log(sel_probs_dense)
-
-        # Exponentiate back to full probabilities        
-        posterior = np.exp(log_post)
-
-        denom = np.sum(posterior, axis=0)
-
-        # Sum only the rows where 
-        num = np.sum(posterior[grid <= obs_r, :], axis=0)
-
-        return num / denom
+    
