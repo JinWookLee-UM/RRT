@@ -3,6 +3,9 @@ from scipy.interpolate import interp1d
 from scipy.stats import f
 from scipy.integrate import quad
 import time
+from utils import reconstruct_Y
+from utils import build_P0_P1_P2, compute_m, compute_comp, naive_conditional_cdf
+from utils import _split, _calculate_information_gain
 
 
 class RRTree:
@@ -15,6 +18,7 @@ class RRTree:
         self.min_proportion = min_proportion # Minimum leaf size proportional to number of samples in parent region
         self.min_bucket = min_bucket  #Absolute minimum leaf size
         self.tau = tau
+        self.selected_splits = []
 
     def fit(self, X, y):
         
@@ -26,58 +30,56 @@ class RRTree:
 
     def _build_tree(self, X, y, depth=0):
         
-        # Importing helper functions from utils.py
-        from utils import ( build_P0_P1_P2, compute_m, compute_comp, naive_conditional_cdf)
-
-        num_samples, num_features = X.shape
-        self.X = X
-        self.y = y
-
+        current_X = X
+        current_y = y
+       
         # Defined to account for when no splits ever occur and the return values are not assigned.
         F_val_quad, F_val_inter, F_val_naive = None, None, None
         time_quad, time_inter = 0, 0
         split_occurred = False
 
-        while num_samples >= max(self.min_samples_split, 2) and depth <= self.max_depth:
-            selected_split = self._select_split(self.X, self.y, num_features)
+        R_idx = np.arange(X.shape[0])
 
-            # Branching will stop if no more splits can be made according to condition in _select_split
-            if selected_split is None:
+        while current_X.shape[0] >= max(self.min_samples_split, 2) and depth <= self.max_depth:
+            result = self._select_split(current_X, current_y, R_idx, current_X.shape[1])
+
+            # Branching will stop if split is invalid according to condition in _select_split
+            if result is None: 
                 break
-
+            
+            current_X, current_y, R_idx = result
             split_occured = True
-        
-            R1_idx = selected_split["R1_idx"]
-            R2_idx = selected_split["R2_idx"]
-            P0,P1,P2 = build_P0_P1_P2(self.n, R1_idx, R2_idx)
-            m = compute_m(R1_idx, R2_idx)
-            obs_r, T, R0, R1, P2Y = compute_comp(self.y, P0, P1, P2, m)              
-
-            # Improvement: Currently computes cdf for right-most terminal region. 
-            # Modify to record all p-values for every split made by tree.
-            
-            # CDF computed using quad
-            start_q = time.perf_counter()
-            F_val_quad = self.conditional_cdf(obs_r, m, selected_split, R0, R1, P2Y, T)
-            end_q = time.perf_counter()
-            time_quad = end_q - start_q
-
-            # CDF computed using interpolation
-            start_i = time.perf_counter()
-            F_val_inter = self.inter_conditional_cdf(obs_r, m, selected_split, R0, R1, P2Y, T)
-            end_i = time.perf_counter()
-            time_inter = end_i - start_i
-            
-            # CDF computed with no correction 
-            F_val_naive = naive_conditional_cdf(obs_r, m)
-
             depth = depth + 1
 
-            # Continue to split on the leaf on the right
-            self.X = selected_split["X_right"] 
-            self.y = selected_split["y_right"]
-            self.n = self.X.shape[0]
-            num_samples, num_features = self.X.shape
+
+        final_split = self.selected_splits[-1]
+
+        # The final left child node is our terminal region of interest
+        R1_idx = final_split["R1_idx"]
+        R2_idx = final_split["R2_idx"] 
+
+        # Compute all components for pivot and test statistic
+        P0,P1,P2 = build_P0_P1_P2(self.n, R1_idx, R2_idx)
+        m = compute_m(R1_idx, R2_idx)
+        obs_r, T, R0, R1, P2Y = compute_comp(self.y, P0, P1, P2, m)              
+
+        # Improvement: Currently computes cdf for right-most terminal region. 
+        # Modify to record all p-values for every split made by tree.
+        
+        # CDF computed using quad
+        start_q = time.perf_counter()
+        F_val_quad = self.quad_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
+        end_q = time.perf_counter()
+        time_quad = end_q - start_q
+
+        # CDF computed using interpolation
+        start_i = time.perf_counter()
+        F_val_inter = self.inter_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
+        end_i = time.perf_counter()
+        time_inter = end_i - start_i
+        
+        # CDF computed with no correction 
+        F_val_naive = naive_conditional_cdf(obs_r, m)
         
         if not split_occurred:
             return None
@@ -85,11 +87,8 @@ class RRTree:
         return [1-F_val_quad, 1-F_val_inter, 1-F_val_naive, time_quad, time_inter]
 
     
-    def _select_split(self, X, y, num_features):
-        
-        # Importing helper functions from utils.py
-        from utils import _split, _calculate_information_gain
-        
+    def _select_split(self, X, y, R_idx, num_features):
+              
         selected_split = {}
         num_sample = X.shape[0]
         min_proportion = self.min_proportion
@@ -113,7 +112,7 @@ class RRTree:
             
             for i in range(start, end):
                 threshold = feature_values_sorted[i]
-                X_left, y_left, X_right, y_right, R1_idx, R2_idx = _split(X, y, feature_index, threshold)
+                X_left, y_left, X_right, y_right, R1_idx, R2_idx = _split(X, y, R_idx, feature_index, threshold)
 
                 # Making sure leaves have minimum number of samples
                 if self.min_bucket is not None:
@@ -157,7 +156,7 @@ class RRTree:
         selected_split["threshold"] = threshold
 
         #Assigning X and Y to selected left and right regions
-        X_left, y_left, X_right, y_right, R1_idx, R2_idx = _split(X, y, feature_index, threshold)
+        X_left, y_left, X_right, y_right, R1_idx, R2_idx= _split(X, y, R_idx, feature_index, threshold)
         selected_split["X_left"] = X_left
         selected_split["y_left"] = y_left
         selected_split["X_right"] = X_right
@@ -167,43 +166,64 @@ class RRTree:
 
         #Assigning threshold and feature_index tuple of all possible splits
         selected_split["all_splits"] = idxs
-        
-        return selected_split
 
-    def selection_prob(self, X, y_reconstructed, selected_split):
+        self.selected_splits.append(selected_split)
 
-        #Importing helper functions from utils.py
-        from utils import (_split, _calculate_information_gain)
+        # Continue to split on the leaf on the right
+        return X_right, y_right, R2_idx
         
-        X_left, recon_y_left, X_right, recon_y_right, R1_idx, R2_idx = _split(X, y_reconstructed, selected_split["feature_index"], selected_split["threshold"])
-        G = _calculate_information_gain(y_reconstructed, recon_y_left, recon_y_right) 
-        num =  (1/self.tau) * G
-        
-        raw_scores = []
-        for threshold, feature_idx, in selected_split["all_splits"]:
-            X_left, recon_y_left, X_right, recon_y_right, R1_idx, R2_idx = _split(X, y_reconstructed, feature_idx, threshold)
-            G = _calculate_information_gain(y_reconstructed, recon_y_left, recon_y_right)
-            raw_scores.append((1/self.tau) * G)
-        
-        # Likewise subtracting the max to prevent overflow for small tau values. The ratio should still be the same.
-        raw_scores = np.array(raw_scores)
-        max_score = np.max(raw_scores)
 
-        num = np.exp(num - max_score)
-        denom = np.sum(np.exp(raw_scores - max_score))
-        
-        return num/denom 
 
-    
+    def selection_prob(self, X, y_reconstructed):
+
+        selection_prob = []
+        current_R_idx = np.arange(X.shape[0])
+
+        # The observed splits made using Y. We now split our reconstructed Y(r) and recompute the selection probabilities
+        for split in self.selected_splits:
+
+            # The R_indexes when computing selection probabilities are not needed. (Left as _)
+            _, recon_y_left, X_right, recon_y_right, _, _ =  _split(X, y_reconstructed, current_R_idx, split["feature_index"], split["threshold"])
+            G = _calculate_information_gain(y_reconstructed, recon_y_left, recon_y_right) 
+            num =  (1/self.tau) * G
+            
+            raw_scores = []
+            for threshold, feature_idx, in split["all_splits"]:
+                _, recon_y_left, X_right, recon_y_right, _, _ = _split(X, y_reconstructed, current_R_idx, feature_idx, threshold)
+                G = _calculate_information_gain(y_reconstructed, recon_y_left, recon_y_right)
+                raw_scores.append((1/self.tau) * G)
+
+            # Likewise subtracting the max to prevent overflow for small tau values. The ratio should still be the same.
+            raw_scores = np.array(raw_scores)
+            max_score = np.max(raw_scores)
+
+            num = np.exp(num - max_score)
+            denom = np.sum(np.exp(raw_scores - max_score))
+
+            # Save the selection probabilities
+            selection_prob.append(num/denom)
+
+            # Moving onto the right terminal region
+            X = X_right
+            y_reconstructed = recon_y_right
+
+        # I should modify here if I want all my p-values for every split.
+        # Use log to prevent underflow
+        selection_prob_array = np.array(selection_prob)
+        total_log_prob = np.sum(np.log(selection_prob_array))
+
+        # Get rid of log for final probability
+        final_prob = np.exp(total_log_prob)
+         
+        return final_prob
+
+
     # Computing cdf using the quad function 
-    def conditional_cdf(self, obs_r, m, selected_split, R0, R1, P2Y, T):
-
-        #Importing helper functions from utils.py
-        from utils import reconstruct_Y
+    def quad_conditional_cdf(self, obs_r, m, R0, R1, P2Y, T):
 
         def integrand(r):
             y_reconstructed =  reconstruct_Y(r, R0, R1, P2Y, T, m)
-            probability = self.selection_prob(self.X, y_reconstructed, selected_split)
+            probability = self.selection_prob(self.X, y_reconstructed)
             return f.pdf(r, 1, m-2) * probability
 
         num = quad(integrand, 0, obs_r)[0]
@@ -213,10 +233,7 @@ class RRTree:
 
     
     # Computing cdf using the interpolation method
-    def inter_conditional_cdf(self, obs_r, m, selected_split, R0, R1, P2Y, T, grid_width = 25, ngrid=5000, ncoarse=50):
-
-        #Importing helper functions from utils.py
-        from utils import reconstruct_Y
+    def inter_conditional_cdf(self, obs_r, m, R0, R1, P2Y, T, grid_width = 25, ngrid=5000, ncoarse=50):
 
         grid = np.linspace(0.00001, grid_width, ngrid)       # dense grid
         eval_grid = np.linspace(0.00001, grid_width, ncoarse)  # coarse grid
@@ -227,7 +244,7 @@ class RRTree:
 
         for i, r in enumerate(eval_grid):
             y_reconstructed = reconstruct_Y(r, R0, R1, P2Y, T, m)
-            sel_prob = self.selection_prob(self.X, y_reconstructed, selected_split)
+            sel_prob = self.selection_prob(self.X, y_reconstructed)
             sel_probs[i] = sel_prob
 
         interpolation = interp1d(eval_grid, sel_probs,
