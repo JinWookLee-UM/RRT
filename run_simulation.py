@@ -12,14 +12,56 @@ from sklearn.ensemble import RandomForestRegressor
 from sklearn.inspection import permutation_importance
 import shap
 
+
+def _compute_mdi_oob_sklearn(forest, X, y):
+    n, p = X.shape
+    importances = np.zeros(p)
+    n_trees = len(forest.estimators_)
+
+    for tree_idx, tree in enumerate(forest.estimators_):
+        in_bag = forest.estimators_samples_[tree_idx]
+        oob_idx = np.setdiff1d(np.arange(n), in_bag)
+
+        if len(oob_idx) == 0:
+            continue
+
+        X_oob = X[oob_idx]
+        y_oob = y[oob_idx]
+
+        tree_ = tree.tree_
+        feature = tree_.feature           # shape: (n_nodes,); -2 at leaves
+        threshold = tree_.threshold       # shape: (n_nodes,)
+        children_left = tree_.children_left   # -1 at leaves
+        children_right = tree_.children_right
+        value = tree_.value[:, 0, 0]     # mean response at each node
+
+        tree_contrib = np.zeros(p)
+
+        for i in range(len(oob_idx)):
+            x = X_oob[i]
+            node = 0
+            while children_left[node] != -1:  # not a leaf
+                feat = feature[node]
+                child = children_left[node] if x[feat] <= threshold[node] else children_right[node]
+                tree_contrib[feat] += (value[child] - value[node]) * y_oob[i]
+                node = child
+
+        tree_contrib /= len(oob_idx)
+        importances += tree_contrib
+
+    return importances / n_trees
+
+# Simulation setting 0
 def generate_simulation_data0(n, sigma):
     X1 = np.random.binomial(1, 0.5, size = n)                                   
     X2 = np.random.randint(0, 4, size = n)
     X3 = np.random.randint(0, 10, size = n)                                     
     X4 = np.random.randint(0, 20, size = n)
     X5 = np.random.randint(0, 40, size = n)
+    X6 = np.random.normal(0,1, size = n)
+    X7 = np.random.normal(0,1,size = n)
                                                                             
-    X = np.column_stack([X1, X2, X3, X4, X5])
+    X = np.column_stack([X1, X2, X3, X4, X5, X6, X7])
     y = np.random.normal(0, sigma, size=n)                               
                                                                             
     X_test = np.column_stack([                                                                                     
@@ -27,7 +69,9 @@ def generate_simulation_data0(n, sigma):
         np.random.randint(0, 4, size=n),                                      
         np.random.randint(0, 10, size=n),                                     
         np.random.randint(0, 20, size=n),
-        np.random.randint(0, 40, size = n)                                      
+        np.random.randint(0, 40, size = n),
+        np.random.normal(0,1, size = n),
+        np.random.normal(0,1, size = n)
     ])                                                                        
     y_test = np.random.normal(0, sigma, size=n)
                                                                             
@@ -151,45 +195,6 @@ def generate_simulation_data1(a, b, n, p, sigma):
 
 
 
-def _compute_mdi_oob_sklearn(forest, X, y):
-    n, p = X.shape
-    importances = np.zeros(p)
-    n_trees = len(forest.estimators_)
-
-    for tree_idx, tree in enumerate(forest.estimators_):
-        in_bag = forest.estimators_samples_[tree_idx]
-        oob_idx = np.setdiff1d(np.arange(n), in_bag)
-
-        if len(oob_idx) == 0:
-            continue
-
-        X_oob = X[oob_idx]
-        y_oob = y[oob_idx]
-
-        tree_ = tree.tree_
-        feature = tree_.feature           # shape: (n_nodes,); -2 at leaves
-        threshold = tree_.threshold       # shape: (n_nodes,)
-        children_left = tree_.children_left   # -1 at leaves
-        children_right = tree_.children_right
-        value = tree_.value[:, 0, 0]     # mean response at each node
-
-        tree_contrib = np.zeros(p)
-
-        for i in range(len(oob_idx)):
-            x = X_oob[i]
-            node = 0
-            while children_left[node] != -1:  # not a leaf
-                feat = feature[node]
-                child = children_left[node] if x[feat] <= threshold[node] else children_right[node]
-                tree_contrib[feat] += (value[child] - value[node]) * y_oob[i]
-                node = child
-
-        tree_contrib /= len(oob_idx)
-        importances += tree_contrib
-
-    return importances / n_trees
-
-
 def _alt_single_other_forest(arg):
 
     X, y, X_test, y_test, relevant_columns, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, max_depth, noise_multiplier = arg
@@ -213,38 +218,38 @@ def _alt_single_other_forest(arg):
 
     classic_mdi = classic_forest.feature_importances_
 
-    mdi_oob_scores = _compute_mdi_oob_sklearn(classic_forest, X, y)
+    #mdi_oob_scores = _compute_mdi_oob_sklearn(classic_forest, X, y)
 
     true_labels = np.array([1 if i in relevant_columns else 0 for i in range(X.shape[1])])
     classic_auc = roc_auc_score(true_labels, classic_mdi)
     permimp_auc = roc_auc_score(true_labels, permimp_mdi)
     shap_auc = roc_auc_score(true_labels, shap_mdi)
-    mdi_oob_auc = roc_auc_score(true_labels, mdi_oob_scores)
+    #mdi_oob_auc = roc_auc_score(true_labels, mdi_oob_scores)
 
     job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
-    pd.DataFrame({"method": ["naive_mdi", "permutation_importance", "shap_mdi", "mdi_oob_classic"], "auc": [classic_auc, permimp_auc, shap_auc, mdi_oob_auc]}).to_csv(f"baseline_auc_alt_rep_{job_id}_noisemultiplier_{noise_multiplier}.csv", index=False)
-
+    # pd.DataFrame({"method": ["naive_mdi", "permutation_importance", "shap_mdi", "mdi_oob_classic"], "auc": [classic_auc, permimp_auc, shap_auc, mdi_oob_auc]}).to_csv(f"baseline_auc_alt_rep_{job_id}_noisemultiplier_{noise_multiplier}.csv", index=False)
+    pd.DataFrame({"method": ["naive_mdi", "permutation_importance", "shap_mdi"], "auc": [classic_auc, permimp_auc, shap_auc]}).to_csv(f"baseline_auc_alt_rep_{job_id}_noisemultiplier_{noise_multiplier}.csv", index=False) 
     feature_names = [f"feature_{i+1}" for i in range(len(classic_mdi))]
 
     classic_mdi = sorted(enumerate(classic_mdi), key = lambda x: x[1], reverse = True)
     permimp_mdi = sorted(enumerate(permimp_mdi), key = lambda x: x[1], reverse = True)
     shap_mdi = sorted(enumerate(shap_mdi), key = lambda x: x[1], reverse = True)
-    mdi_oob_sorted = sorted(enumerate(mdi_oob_scores), key = lambda x: x[1], reverse = True)
+    #mdi_oob_sorted = sorted(enumerate(mdi_oob_scores), key = lambda x: x[1], reverse = True)
 
     classic_mdi_df = pd.DataFrame({"Feature": [feature_names[i] for i, _ in classic_mdi], "Importance": [score for _, score in classic_mdi]})
     permimp_df = pd.DataFrame({"Feature": [feature_names[i] for i, _ in permimp_mdi], "Importance": [score for _, score in permimp_mdi]})
     shap_mdi_df = pd.DataFrame({"Feature": [feature_names[i] for i, _ in shap_mdi], "Importance": [score for _, score in shap_mdi]})
-    mdi_oob_df = pd.DataFrame({"Feature": [feature_names[i] for i, _ in mdi_oob_sorted], "Importance": [score for _, score in mdi_oob_sorted]})
+    #mdi_oob_df = pd.DataFrame({"Feature": [feature_names[i] for i, _ in mdi_oob_sorted], "Importance": [score for _, score in mdi_oob_sorted]})
 
     classic_mdi_df["true_label"] = classic_mdi_df["Feature"].str.extract(r"(\d+)").squeeze().astype(int).apply(lambda i: 1 if (i-1) in relevant_columns else 0)
     permimp_df["true_label"] = permimp_df["Feature"].str.extract(r"(\d+)").squeeze().astype(int).apply(lambda i: 1 if (i-1) in relevant_columns else 0)
     shap_mdi_df["true_label"] = shap_mdi_df["Feature"].str.extract(r"(\d+)").squeeze().astype(int).apply(lambda i: 1 if (i-1) in relevant_columns else 0)
-    mdi_oob_df["true_label"] = mdi_oob_df["Feature"].str.extract(r"(\d+)").squeeze().astype(int).apply(lambda i: 1 if (i-1) in relevant_columns else 0)
+    #mdi_oob_df["true_label"] = mdi_oob_df["Feature"].str.extract(r"(\d+)").squeeze().astype(int).apply(lambda i: 1 if (i-1) in relevant_columns else 0)
 
     classic_mdi_df.to_csv(f"naive_mdi_alt_rep_{job_id}_noisemultiplier_{noise_multiplier}.csv", index=False)
     permimp_df.to_csv(f"permutation_importance_alt_rep_{job_id}_noisemultiplier_{noise_multiplier}.csv", index=False)
     shap_mdi_df.to_csv(f"shap_mdi_alt_rep_{job_id}_noisemultiplier_{noise_multiplier}.csv", index=False)
-    mdi_oob_df.to_csv(f"mdi_oob_classic_alt_rep_{job_id}_noisemultiplier_{noise_multiplier}.csv", index=False)
+    #mdi_oob_df.to_csv(f"mdi_oob_classic_alt_rep_{job_id}_noisemultiplier_{noise_multiplier}.csv", index=False)
 
         
        
@@ -611,10 +616,10 @@ if __name__ == '__main__':
     min_bucket_levels = [2, 5, 10, 20, 30, 40, 50]
 
     # (null data) Simulation_Results9
-    # sim_data0 = generate_simulation_data0(n = 200, sigma = 1)
-    # for mb in min_bucket_levels:
-    #     arg = (*sim_data0, n_estimators, max_features, min_samples_split, min_proportion, mb, tau, max_depth)
-    #     _minbucket_single_forest(arg)
+    sim_data0 = generate_simulation_data0(n = 200, sigma = 1)
+    for mb in min_bucket_levels:
+        arg = (*sim_data0, n_estimators, max_features, min_samples_split, min_proportion, mb, tau, max_depth)
+        _minbucket_single_forest(arg)
 
     # sim_data1 = generate_simulation_data1(a=1, b=2, n=n, p=p, sigma=sigma)
     # for mb in min_bucket_levels:
@@ -639,10 +644,10 @@ if __name__ == '__main__':
     #     _minbucket_single_forest(arg)
 
     #Simulation_Results8
-    sim_data6 = generate_simulation_data6(n = 200, sigma = 1)
-    for mb in min_bucket_levels:
-        arg = (*sim_data6, n_estimators, max_features, min_samples_split, min_proportion, mb, tau, max_depth)
-        _minbucket_single_forest(arg)
+    # sim_data6 = generate_simulation_data6(n = 200, sigma = 1)
+    # for mb in min_bucket_levels:
+    #     arg = (*sim_data6, n_estimators, max_features, min_samples_split, min_proportion, mb, tau, max_depth)
+    #     _minbucket_single_forest(arg)
     
 
 

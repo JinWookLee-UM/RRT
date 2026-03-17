@@ -10,6 +10,7 @@ from utils import _split, get_path_to_root, compute_forest_threshold
 from tqdm import tqdm
 from multiprocessing import Pool, cpu_count
 import os
+from scipy.interpolate import PchipInterpolator
 
 def fit_trees(arg):
 
@@ -113,7 +114,8 @@ class randomForest:
 
         p_vals = []
         for estimator in self.estimators:
-            p_vals.extend(estimator.quad_p_values)
+            p_vals.extend(estimator.inter_p_values)
+            #p_vals.extend(estimator.quad_p_values)
 
         threshold = compute_forest_threshold(p_vals, 0.05)
 
@@ -207,7 +209,8 @@ class randomForest:
         
         for estimator in self.estimators:
             p_vals = []
-            p_vals.extend(estimator.quad_p_values)
+            #p_vals.extend(estimator.quad_p_values)
+            p_vals.extend(estimator.inter_p_values)
             threshold.append(compute_forest_threshold(p_vals, 0.05))
 
         # threshold = compute_forest_threshold(p_vals, 0.05)
@@ -413,9 +416,11 @@ class RRTree:
             subset_features = feature_indices
         )
 
+
         left_subtree.prev_node = cur_node
         right_subtree.prev_node = cur_node
 
+        
         if left_subtree.terminal and right_subtree.terminal:
             self.terminal_parents.append(cur_node)
 
@@ -535,17 +540,19 @@ class RRTree:
                 node.p_val = 1
             else:
                 # CDF computed using quad
-                F_val_quad = self.quad_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
+                # F_val_quad = self.quad_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
+                F_val_inter = self.inter_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
 
                 # Adding p-value to node
-                node.p_val = 1 - F_val_quad
+                # node.p_val = 1 - F_val_quad
+                node.p_val = 1 - F_val_inter
             
 
             # CDF computed using interpolation
             # F_val_inter = self.inter_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
 
-            self.quad_p_values.append(node.p_val)
-            # self.inter_p_values.append(node.p_val)
+            # self.quad_p_values.append(node.p_val)
+            self.inter_p_values.append(node.p_val)
             self.features.append(node.feature_index)
 
 
@@ -571,6 +578,66 @@ class RRTree:
         else:
             feature_indices = range(X.shape[1])
         
+        num_splits = 0
+        total_gain = 0
+        # Loop through each feature
+        for feature_index in feature_indices:
+            
+            # Sort data by feature
+            sort_idx = np.argsort(X[:, feature_index])
+            X_sorted = X[sort_idx, feature_index]
+            y_sorted = y[sort_idx]
+            
+            # Initialize sums
+            n_left = 0
+            sum_left = 0.0
+            sum_sq_left = 0.0
+            
+            n_right = n_total
+            sum_right = sum_total
+            sum_sq_right = sum_sq_total
+
+            # Scan through sorted values
+            for i in range(n_total - 1):
+                
+
+                y_val = y_sorted[i]
+                threshold = X_sorted[i]
+                
+                # Incremental Update
+                n_left += 1
+                sum_left += y_val
+                sum_sq_left += y_val**2
+                
+                n_right -= 1
+                sum_right -= y_val
+                sum_sq_right -= y_val**2
+                
+                if X_sorted[i+1] == threshold:
+                    continue
+
+                if self.min_bucket is not None:
+                    if n_left < self.min_bucket or n_right < self.min_bucket:
+                        continue
+                else:
+                    min_samples = int(np.floor(n_total * self.min_proportion))
+                    if n_left < min_samples or n_right < min_samples:
+                        continue
+                
+                # Computing left and right child node's sum of squared errors
+                sse_left = sum_sq_left - (sum_left**2 / n_left)
+                sse_right = sum_sq_right - (sum_right**2 / n_right)
+
+                # Calculating information gain
+                gain = (sse_total - (sse_left + sse_right)) / np.sqrt(n_total)
+                total_gain += gain
+                num_splits += 1
+            
+        tau = self.tau / num_splits * total_gain
+
+        if num_splits == 0 or total_gain == 0:                                        
+            return [], [], feature_indices 
+
         # Loop through each feature
         for feature_index in feature_indices:
             
@@ -619,7 +686,8 @@ class RRTree:
 
                 # Calculating information gain
                 gain = (sse_total - (sse_left + sse_right)) / np.sqrt(n_total)
-                score = (1/self.tau) * gain
+
+                score = (1/tau) * gain
                 
                 raw_scores.append(score)
                 possible_splits.append((threshold, feature_index))
@@ -733,18 +801,20 @@ class RRTree:
         return num / den
 
     # Computing cdf using the interpolation method
-    def inter_conditional_cdf(self, obs_r, m, R0, R1, P2Y, T, grid_width=150, ngrid=10000, ncoarse=30):
-
+    def inter_conditional_cdf(self, obs_r, m, R0, R1, P2Y, T, ngrid=10000, ncoarse=30):
+        
+        # Manually adjusting grid_width. Do you calculate 99.5th percentile on the uncorrected f_density?
+        grid_width = f.ppf(0.995, dfn=1, dfd=m-2) 
         # Using a squared grid to assign more points near zero and less to the right. The density goes to infinity at zero
         sqrt_grid = np.linspace(np.sqrt(0.00001), np.sqrt(grid_width), ngrid)
         grid = sqrt_grid ** 2  
         
         # linear coarse grid
-        eval_grid = np.linspace(0.00001, grid_width, ncoarse)
+        # eval_grid = np.linspace(0.00001, grid_width, ncoarse)
 
         # squared coarse grid
-        # sqrt_eval = np.linspace(np.sqrt(0.00001), np.sqrt(grid_width), ncoarse)
-        # eval_grid = sqrt_eval ** 2
+        sqrt_eval = np.linspace(np.sqrt(0.00001), np.sqrt(grid_width), ncoarse)
+        eval_grid = sqrt_eval ** 2
         
         # F-density pre-correction
         f_den = f.logpdf(x=grid, dfn = 1, dfd = (m - 2))
@@ -759,10 +829,15 @@ class RRTree:
                             kind='linear',
                             axis = 0,
                             bounds_error=False,
-                            fill_value='extrapolate')
+                            fill_value=(sel_probs_coarse[0], sel_probs_coarse[-1]))
         
         sel_probs_dense = interpolation(grid)
 
+        # Cubic polynomial between coarse points instead of lines
+        # interpolation = PchipInterpolator(eval_grid, sel_probs_coarse,
+        # extrapolate=False)                                                            
+        # sel_probs_dense = np.clip(interpolation(grid), 0, None)
+   
         corrected_prob = f_den + np.log(sel_probs_dense)   
         final_prob = np.exp(corrected_prob)
 
