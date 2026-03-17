@@ -1,81 +1,94 @@
-import pickle
-from multiprocessing import Pool, cpu_count
+import sys, os
 import numpy as np
+import pickle
+import sys
+import os
 from tqdm import tqdm
-from rrtree import RRTree
+from CART import RegressionTree
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-def _run_single_simulation(arg):
-    
-    X, sigma, min_bucket, min_proportion, tau, max_depth = arg
-    n = X.shape[0]
-    
-    # Generate y for this simulation. Different y for each simulation. Same X.
-    y = np.random.normal(loc=0, scale=sigma, size=n)
+N_SIM       = 500
+N, P        = 50, 5
+SD_Y        = 1.0
+SD_RAND     = 1.0   
+MAX_DEPTH   = 2
+MIN_BUCKET  = 2
+NGRID        = 10000
+NCOARSE      = 200
+GRID_W_CONST = 10
+REDUCED_DIM  = 1
+OUTPUT_FILE = "pvalues.pkl"
 
-    # Fit model
-    model = RRTree(
-        max_depth = max_depth,
-        min_bucket=min_bucket,
-        min_proportion=min_proportion,
-        tau = tau
+## Getting node at given depth 
+def get_internal_nodes_at_depth(root, target_depth):
+    nodes = []
+    queue = [root]
+    while queue:
+        node = queue.pop(0)
+        if node is None or node.terminal:
+            continue
+        if node.depth == target_depth:
+            if node.left is not None and node.right is not None:
+                nodes.append(node)
+        elif node.depth < target_depth:
+            queue.append(node.left)
+            queue.append(node.right)
+    return nodes
+
+
+pvalues          = []
+n_failed         = 0
+
+for trial in tqdm(range(N_SIM)):
+
+    X = np.random.normal(0, 1, size=(N, P))
+    y = np.random.normal(0, 1, size=(N,))
+
+    # Fitting the regression tree
+    tree = RegressionTree(
+        min_samples_split=50,  
+        max_depth=MAX_DEPTH,
+        min_bucket=MIN_BUCKET,
     )
-    
-    model.fit(X, y)
+    tree.fit(X, y, sd=SD_RAND)
 
-    if model.root is not None:
-        return model.root
-    else:
-        return None
-    
 
-# Could add in max_depth if I want to limit that in my RRTree object
-def _model_tree(n, p, sigma, n_sims, tau, min_bucket, min_proportion, max_depth, n_jobs=None):
+    candidates = get_internal_nodes_at_depth(tree.root, target_depth=1)
 
-    X = np.random.normal(loc=0, scale=1, size=(n, p))
-    
-    # Use all cores available. May want to modify this when using Greak Lakes Cluster.
-    if n_jobs is None:
-        n_jobs = cpu_count()  
-    
-    # Assigning rguments for each simulation
-    args_list = [(X, sigma, min_bucket, min_proportion, tau, max_depth) 
-                    for _ in range(n_sims)]
-    
-    # Running the simulations
-    with Pool(processes=n_jobs) as pool:
-        simulation_results = list(tqdm(
-            pool.imap(_run_single_simulation, args_list),
-            total=n_sims
-        ))
+    # Making sure the candidate node is not terminal.
+    if not candidates:
+        n_failed += 1
+        continue
 
-    # Filter out any simulation_results that may have returned None
-    simulation_results = [r for r in simulation_results if r is not None]
+    # Choosing the random node
+    parent_node = np.random.choice(candidates)
 
-    # Saving the simulation results as pickle files to feed into plot functions
-    filename = f"results_tau_{tau}_sigma_{sigma}_n=200.pkl"
-    with open(filename, "wb") as f:
-        pickle.dump(simulation_results, f)
 
-if __name__ == '__main__':
+    if (parent_node.terminal
+            or parent_node.left is None
+            or parent_node.right is None):
+        n_failed += 1
+        continue
     
-    n = 200
-    p = 5
-    sigma = 1
-    tau_levels = [0.1]
-    n_sims = 500
-    min_proportion = 0.2
-    min_bucket = 5
-    max_depth = 4
+    # Performing the inference. There's a function in the RegressionTree class for mean difference between sibling regions.
+    result = tree.condl_split_inference(
+        node         = parent_node,
+        ngrid        = NGRID,
+        ncoarse      = NCOARSE,
+        grid_w_const = GRID_W_CONST,
+        sd           = SD_Y,
+        reduced_dim  = REDUCED_DIM
+    )
 
-    for tau in tau_levels:
-        _model_tree(
-            n= n, 
-            p= p, 
-            sigma=sigma,
-            tau = tau,
-            n_sims = n_sims,
-            min_bucket = min_bucket,        
-            min_proportion = min_proportion,
-            max_depth = max_depth
-        )
-    
+    pivot           = result[0]
+    pvalue = 2.0 * min(pivot, 1.0 - pivot)
+    pvalues.append(pvalue)
+
+
+results = {
+    "pvalues"          : np.array(pvalues),
+    "n_failed"         : n_failed 
+}
+
+with open(OUTPUT_FILE, "wb") as f:
+    pickle.dump(results, f)
