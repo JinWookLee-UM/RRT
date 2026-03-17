@@ -3,6 +3,248 @@ from multiprocessing import Pool, cpu_count
 import numpy as np
 from tqdm import tqdm
 from rrtree import RRTree
+from rrtree import randomForest
+from utils import compute_r_squared
+from sklearn.metrics import roc_auc_score
+import os
+import pandas as pd
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.inspection import permutation_importance
+import shap
+
+def generate_simulation_data3():
+    return None
+
+
+def _compute_auc(relevant_columns, p, results):
+
+    true_labels = np.array([1 if i in relevant_columns else 0 for i in range(p)])
+
+    aucs = {}
+    for name, df in zip(["mdi", "corrected_mdi", "mdi_oob", "corrected_mdi_bhq", "corrected_mdi_bhq_oob"], results[:5]):
+
+        df["FeatureIdx"] = df["Feature"].str.extract(r"(\d+)").astype(int)
+        df_sorted = df.sort_values("FeatureIdx")
+        aucs[name] = roc_auc_score(true_labels, df_sorted["Importance"].to_numpy())
+
+    return aucs
+
+
+def generate_simulation_data2(n, p):
+
+    # Training set
+    X = np.random.randint(0, np.arange(3,p+3), size = (n, p))
+    relevant_columns = np.random.choice(np.arange(0,10), 5, replace = False)
+    noise = np.random.normal(loc = 0, scale = np.sqrt(100 * np.var(0.2 * np.sum(X[:,relevant_columns] / (relevant_columns + 1), axis = 1))), size = (n))
+    y = 0.2 * np.sum(X[:,relevant_columns] / (relevant_columns + 1), axis = 1) + noise
+
+    # Test set
+    X_test = np.random.randint(0, np.arange(3,p+3), size = (n, p))
+    noise = np.random.normal(loc = 0, scale = np.sqrt(100 * np.var(0.2 * np.sum(X_test[:,relevant_columns] / (relevant_columns + 1), axis = 1))), size = (n))
+    y_test = 0.2 * np.sum(X_test[:,relevant_columns] / (relevant_columns + 1), axis = 1) + noise
+
+    return X, y, X_test, y_test, relevant_columns
+
+
+def generate_simulation_data1(a, b, n, p, sigma):
+    X = np.random.normal(loc=0, scale=1, size=(n, p))
+    mu = b * ((X[:,0] <= 0) * (1 + a * (X[:,1] > 0) + (X[:,2] * X[:,1] > 0)))
+    noise = np.random.normal(loc=0, scale=sigma, size=n)
+    y = mu + noise
+    X_test = np.random.normal(loc=0, scale=1, size=(n, p))
+    mu = b * ((X_test[:,0] <= 0) * (1 + a * (X_test[:,1] > 0) + (X_test[:,2] * X_test[:,1] > 0)))
+    noise = np.random.normal(loc=0, scale=sigma, size=n)
+    y_test = mu + noise
+
+    return X, y, X_test, y_test
+
+def _alt_single_other_forest(arg):
+
+    X, y, X_test, y_test, relevant_columns, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth = arg
+
+    classic_forest = RandomForestRegressor(
+        n_estimators = n_estimators,
+        max_features = max_features,
+        min_samples_split = min_samples_split,
+        max_depth = None if max_depth == float('inf') else max_depth,
+        n_jobs = int(os.environ.get("SLURM_CPUS_PER_TASK", cpu_count())) 
+    )
+
+    classic_forest.fit(X, y)
+
+    explainer = shap.TreeExplainer(classic_forest)
+    shap_values = explainer.shap_values(X)
+    shap_mdi = np.abs(shap_values).mean(axis=0)
+
+    result = permutation_importance(classic_forest, X_test, y_test)
+    permimp_mdi = result.importances_mean
+
+    classic_mdi = classic_forest.feature_importances_
+
+    true_labels = np.array([1 if i in relevant_columns else 0 for i in range(X.shape[1])])
+    classic_auc = roc_auc_score(true_labels, classic_mdi)
+    permimp_auc = roc_auc_score(true_labels, permimp_mdi)
+    shap_auc = roc_auc_score(true_labels, shap_mdi)
+
+    job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local") 
+    pd.DataFrame({"method": ["naive_mdi", "permutation_importance", "shap_mdi"], "auc": [classic_auc, permimp_auc, shap_auc]}).to_csv(f"baseline_auc_alt_tau_{tau}_rep_{job_id}.csv", index=False)
+
+    feature_names = [f"feature_{i+1}" for i in range(len(classic_mdi))]
+
+    classic_mdi = sorted(enumerate(classic_mdi), key = lambda x: x[1], reverse = True)
+    permimp_mdi = sorted(enumerate(permimp_mdi), key = lambda x: x[1], reverse = True)
+    shap_mdi = sorted(enumerate(shap_mdi), key = lambda x: x[1], reverse = True)
+
+    classic_mdi_df = pd.DataFrame({"Feature": [feature_names[i] for i, _ in classic_mdi], "Importance": [score for _, score in classic_mdi]})
+    permimp_df = pd.DataFrame({"Feature": [feature_names[i] for i, _ in permimp_mdi], "Importance": [score for _, score in permimp_mdi]})
+    shap_mdi_df = pd.DataFrame({"Feature": [feature_names[i] for i, _ in shap_mdi], "Importance": [score for _, score in shap_mdi]})
+
+    classic_mdi_df.to_csv(f"naive_mdi_alt_tau_{tau}_rep_{job_id}.csv", index=False)
+    permimp_df.to_csv(f"permutation_importance_alt_tau_{tau}_rep_{job_id}.csv", index = False)
+    shap_mdi_df.to_csv(f"shap_mdi_alt_tau_{tau}_rep_{job_id}.csv", index = False)
+
+        
+       
+    
+
+
+
+def _alt_single_forest(arg):
+    
+    X, y, X_test, y_test, relevant_columns, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth = arg
+    
+     
+
+    # Fit model
+    forest = randomForest(
+        n_estimators = n_estimators,
+        max_features = max_features,
+        min_samples_split = min_samples_split,
+        max_depth = max_depth,
+        min_bucket=min_bucket,
+        min_proportion=min_proportion,
+        tau = tau
+    )
+    
+    forest.fit(X, y)
+
+    r_squared = compute_r_squared(forest, X_test, y_test)
+
+    results = forest.mdi, forest.corrected_mdi, forest.mdi_oob, forest.corrected_mdi_bhq, forest.corrected_mdi_bhq_oob ,forest.oob_score, r_squared
+
+    job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")   
+    if relevant_columns is not None:
+       auc = _compute_auc(relevant_columns, X.shape[1], results)
+       pd.DataFrame({"method": list(auc.keys()), "auc": list(auc.values())}).to_csv(f"auc_alt_tau_{tau}_rep_{job_id}.csv", index=False)
+                                                                                                                                               
+    forest.mdi.to_csv(f"mdi_alt_tau_{tau}_rep_{job_id}.csv", index=False)                                                                                                                                   
+    forest.corrected_mdi.to_csv(f"corrected_mdi_alt_tau_{tau}_rep_{job_id}.csv", index=False)                                                                                                               
+    forest.mdi_oob.to_csv(f"mdi_oob_alt_tau_{tau}_rep_{job_id}.csv", index=False)
+    forest.corrected_mdi_bhq.to_csv(f"corrected_mdi_bhq_alt_tau_{tau}_rep_{job_id}.csv", index=False)  
+    forest.corrected_mdi_bhq_oob.to_csv(f"corrected_mdi_bhq_oob_alt_tau_{tau}_rep_{job_id}.csv", index=False)                                                                                                        
+    pd.DataFrame({"oob_score": [forest.oob_score], "r_squared": [r_squared]}).to_csv(f"scores_alt_tau_{tau}_rep_{job_id}.csv", index=False)                                                                 
+    
+
+
+# def _alt_single_forest(arg):
+    
+#     n, p, sigma, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth = arg
+#     a = 1
+#     b = 2
+#     X = np.random.normal(loc=0, scale=1, size=(n, p))
+#     mu = b * ((X[:,0] <= 0) * (1 + a * (X[:,1] > 0) + (X[:,2] * X[:,1] > 0)))
+#     noise = np.random.normal(loc=0, scale=sigma, size=n)
+#     y = mu + noise
+
+#     # Fit model
+#     forest = randomForest(
+#         n_estimators = n_estimators,
+#         max_features = max_features,
+#         min_samples_split = min_samples_split,
+#         max_depth = max_depth,
+#         min_bucket=min_bucket,
+#         min_proportion=min_proportion,
+#         tau = tau
+#     )
+    
+#     forest.fit(X, y)
+
+#     X_test = np.random.normal(loc=0, scale=1, size=(n, p))
+#     mu = b * ((X_test[:,0] <= 0) * (1 + a * (X_test[:,1] > 0) + (X_test[:,2] * X_test[:,1] > 0)))
+#     noise = np.random.normal(loc=0, scale=sigma, size=n)
+#     y_test = mu + noise
+
+#     r_squared = compute_r_squared(forest, X_test, y_test)
+
+#     simulation_results = forest.mdi, forest.corrected_mdi, forest.oob_score, r_squared
+
+#     # return simulation_results
+    
+#     filename = f"forest_under_alt_tau_{tau}.pkl"
+#     with open(filename, "wb") as f:
+#         pickle.dump(simulation_results, f)
+
+def _null_single_forest(arg):
+    
+    n, p, sigma, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth = arg
+    
+
+    X = np.random.normal(loc=0, scale=1, size=(n, p))
+    y = np.random.normal(loc=0, scale=sigma, size=n)
+
+    # Fit model
+    forest = randomForest(
+        n_estimators = n_estimators,
+        max_features = max_features,
+        min_samples_split = min_samples_split,
+        max_depth = max_depth,
+        min_bucket=min_bucket,
+        min_proportion=min_proportion,
+        tau = tau
+    )
+    
+    forest.fit(X, y)
+
+    X_test = np.random.normal(loc=0, scale=1, size=(n, p))
+    y_test = np.random.normal(loc=0, scale=sigma, size=n)
+
+    r_squared = compute_r_squared(forest, X_test, y_test)
+
+    simulation_results = forest.mdi, forest.corrected_mdi, forest.corrected_mdi_bhq, forest.oob_score, r_squared
+
+    # return simulation_results
+    
+    filename = f"forest_under_null_tau_{tau}.pkl"
+    with open(filename, "wb") as f:
+        pickle.dump(simulation_results, f)
+
+def _model_forest(n, p, sigma, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth,
+                  n_sims, n_jobs = None):
+    # Use all cores available. May want to modify this when using Greak Lakes Cluster.
+    if n_jobs is None:
+        n_jobs = cpu_count()  
+    
+    # Assigning rguments for each simulation
+    args_list = [(n, p, sigma, n_estimators, max_features, min_samples_split, min_bucket, min_proportion, tau, max_depth) 
+                    for _ in range(n_sims)]
+    
+    # Running the simulations
+    with Pool(processes=n_jobs) as pool:
+        simulation_results = list(tqdm(
+            pool.imap(_run_single_simulation, args_list),
+            total=n_sims
+        ))
+
+    # Filter out any simulation_results that may have returned None
+    simulation_results = [r for r in simulation_results if r is not None]
+
+    # Saving the simulation results as pickle files to feed into plot functions
+    filename = f"forests_under_null_tau_{tau}.pkl"
+    with open(filename, "wb") as f:
+        pickle.dump(simulation_results, f)
+    
+
+    
 
 def _run_single_simulation(arg):
     
@@ -104,32 +346,75 @@ if __name__ == '__main__':
     n = 200
     p = 5
     sigma = 1
-    tau_levels = [1]
+    tau = 1
     n_sims = 500
     min_proportion = 0.2
     min_bucket = 2
     max_depth = float('inf')
+    n_estimators = 100
+    max_features = 1/3
+    min_samples_split = 2
 
-    for tau in tau_levels:
-        _model_tree(
-            n= n, 
-            p= p, 
-            sigma=sigma,
-            tau = tau,
-            n_sims = n_sims,
-            min_bucket = min_bucket,        
-            min_proportion = min_proportion, 
-            max_depth = max_depth
-        )
 
     # for tau in tau_levels:
-    #     _model_forest(
+    #     _model_tree(
     #         n= n, 
     #         p= p, 
     #         sigma=sigma,
     #         tau = tau,
+    #         n_sims = n_sims,
     #         min_bucket = min_bucket,        
+    #         min_proportion = min_proportion, 
+    #         max_depth = max_depth
+    #     )
+
+    
+    
+    # for tau in tau_levels:
+    #     arg = (n, p, sigma, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth)
+    #     _null_single_forest(arg)
+
+    # simulation_data1 = generate_simulation_data1(1, 2, n, p, sigma = 1)
+    # for tau in tau_levels:
+    #     arg = (*simulation_data1, None, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth)
+    #     _alt_single_forest(arg)
+
+    # simulation_data1 = generate_simulation_data1(3, 1, n, p, sigma = 1)
+    # arg = (*simulation_data1, None, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth)
+    # _alt_single_forest(arg)
+
+
+    n = 500
+    p = 20 
+    tau = 1
+    min_proportion = 0.2
+    min_bucket = 2
+    max_depth = float('inf')
+    n_estimators = 100
+    max_features = 1/3
+    min_samples_split = 2
+    tau_levels = [0.1,0.5,1.0,2.0, 10]
+
+    simulation_data2 = generate_simulation_data2(n, p)
+    arg = (*simulation_data2, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth)
+    _alt_single_other_forest(arg)
+
+    for tau in tau_levels:
+        arg = (*simulation_data2, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth)
+        _alt_single_forest(arg)
+
+
+    # for tau in tau_levels:
+    #     _model_forest(
+    #         n = n,
+    #         p = p,
+    #         sigma = sigma, 
+    #         n_estimators = n_estimators,
+    #         max_features = max_features, 
+    #         min_samples_split = min_samples_split,
     #         min_proportion = min_proportion,
+    #         min_bucket = min_bucket,
+    #         tau = tau, 
     #         max_depth = max_depth
     #     )
     

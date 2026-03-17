@@ -7,6 +7,19 @@ import glob
 import os
 import pandas as pd
 
+
+
+
+def compute_r_squared(forest_model, test_X, test_y):
+
+    r_squared = 1 - np.sum((test_y - forest_model.predict(test_X))**2)/ np.sum((test_y - np.mean(test_y))**2)
+
+    return r_squared
+
+
+                   
+    
+
 def traverse_internal(node, result=None):
     if result is None:
         result = []
@@ -62,6 +75,24 @@ def compute_MDI(results, threshold):
 def compute_threshold(results, alpha):
     pvals_flat = [pval for x in results for pval in x[1]]
     pvals = sorted(pvals_flat)
+    G = len(pvals)
+    reshaping_constant = sum(1/i for i in range(1, G+1))
+
+    p_val_idx = 0
+    for k, p in enumerate(pvals, 1):
+        if p <= (k * alpha) / (G * reshaping_constant):
+            p_val_idx = k
+
+    if p_val_idx < G:
+        first_insignificant = pvals[p_val_idx]  # index starts from 0, so this is the next one after the final significant p-value
+    else:
+        first_insignificant = None
+
+    return first_insignificant
+
+def compute_forest_threshold(p_vals, alpha):
+
+    pvals = sorted(p_vals)
     G = len(pvals)
     reshaping_constant = sum(1/i for i in range(1, G+1))
 
@@ -143,6 +174,7 @@ def plot(results, tau):
 def get_path_to_root(node):
     
     path = []
+    
     current = node
     
     while current is not None:

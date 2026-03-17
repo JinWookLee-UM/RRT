@@ -3,17 +3,226 @@ from scipy.interpolate import interp1d
 from scipy.stats import f
 from scipy.integrate import quad
 from scipy.special import logsumexp
-import time
+import pandas as pd
 from utils import reconstruct_Y
-from utils import build_P0_P1_P2, compute_m, compute_comp, naive_conditional_cdf
-from utils import _split, get_path_to_root
+from utils import build_P0_P1_P2, compute_m, compute_comp
+from utils import _split, get_path_to_root, compute_forest_threshold
+from tqdm import tqdm
+from multiprocessing import Pool, cpu_count
+import os
+
+def fit_trees(arg):
+
+    X, y, min_samples_split, max_depth, min_proportion, min_bucket, tau, max_features = arg
+    idxs = np.arange(X.shape[0])
+    selected_idxs = np.random.choice(idxs, len(idxs), replace = True)
+    OOB_idx = np.setdiff1d(idxs, selected_idxs)
+    
+    tree = RRTree(min_samples_split = min_samples_split, max_depth = max_depth, 
+                            min_proportion= min_proportion, min_bucket = min_bucket, tau = tau, 
+                            max_features = max_features)
+    tree.fit(X[selected_idxs], y[selected_idxs])
+    tree.compute_p_values()
+
+    return tree, OOB_idx
+
+class randomForest:
+    def __init__(self, max_depth = None, n_estimators = None, max_features = None, 
+                 min_samples_split = None, min_proportion = None,
+                 min_bucket = None, tau = None):
+        self.max_depth = max_depth
+        self.n_estimators = n_estimators
+        self.max_features = max_features
+        self.min_samples_split = min_samples_split
+        self.min_proportion= min_proportion
+        self.min_bucket = min_bucket
+        self.tau = tau
+
+    def fit(self, X,y):
+        self.X = X
+        self.y = y
+        self.n = X.shape[0]
+        self.estimators = []
+        self.oob_indices = []
+        self.estimators, self.oob_indices = self.bootstrap_samples(X,y)
+        self.mdi, self.corrected_mdi, self.mdi_oob, self.corrected_mdi_bhq, self.corrected_mdi_bhq_oob = self.compute_MDI()
+        self.oob_score = self.compute_oob_score()
+
+    
+    
+    def bootstrap_samples(self, X, y):
+        
+        n_jobs = int(os.environ.get("SLURM_CPUS_PER_TASK", cpu_count())) 
+
+        
+        args_list = [(X, y, self.min_samples_split, self.max_depth, self.min_proportion, self.min_bucket, self.tau, 
+               self.max_features) for _ in range(self.n_estimators)]
+        
+            # Running the simulations
+        with Pool(processes=n_jobs) as pool:
+            simulation_results = list(tqdm(
+                pool.imap(fit_trees, args_list),
+                total=self.n_estimators
+            ))
+
+        # Filtering out any none values
+        simulation_results = [r for r in simulation_results if r is not None]
+
+        # Currently a list of (tree, oob_index) tuples
+        trees, OOB_idxs =  zip(*simulation_results)
+
+        return trees, OOB_idxs
+    
+    # Without pool implementation
+    # def bootstrap_samples(self, X, y):
+    #     trees = []
+    #     OOB_idxs = []
+    #     for i in tqdm(range(self.n_estimators)):
+    #         idxs = np.arange(X.shape[0])
+    #         selected_idxs = np.random.choice(idxs, len(idxs), replace = True)
+    #         OOB_idx = np.setdiff1d(idxs, selected_idxs)
+    #         tree = RRTree(min_samples_split = self.min_samples_split, max_depth = self.max_depth, 
+    #                                  min_proportion= self.min_proportion, min_bucket = self.min_bucket, tau = self.tau, 
+    #                                  max_features = self.max_features)
+    #         tree.fit(X[selected_idxs], y[selected_idxs])
+    #         tree.compute_p_values()
+    #         trees.append(tree)
+    #         OOB_idxs.append(OOB_idx)
+        
+    #     return trees, OOB_idxs
+    
+    def predict(self, test_X):
+
+        prediction = []
+
+        for estimator in self.estimators:
+            prediction.append(estimator.predict(test_X))
+        final_prediction = np.mean(prediction, axis = 0)
+        return final_prediction
+
+
+    def compute_MDI(self):
+
+        p = self.X.shape[1]
+
+        feature_importance = np.zeros(p)
+        corrected_feature_importance = np.zeros(p)
+        corrected_feature_importance_bhq = np.zeros(p)
+        
+
+        corrected_mdi_bhq_oob = np.zeros(p)
+        mdi_oob = np.zeros(p)
+
+        p_vals = []
+        for estimator in self.estimators:
+            p_vals.extend(estimator.quad_p_values)
+
+        threshold = compute_forest_threshold(p_vals, 0.05)
+
+        for estimator, oob_indxs in zip(self.estimators,self.oob_indices):
+            corrected_feature_importance_bhq_oob = np.zeros(p)
+            feature_importance_oob = np.zeros(p)
+            nodes = estimator.predict_nodes(X = self.X[oob_indxs])
+
+            paths = []
+            for node in nodes:
+                paths.append(get_path_to_root(node))
+
+            for oob_idx, path in enumerate(paths):
+                path = path[::-1] 
+            
+                for idx, node in enumerate(path):
+                    if idx + 1 <len(path):
+                        if threshold is not None and node.p_val < threshold:
+                            corrected_feature_importance_bhq_oob[node.feature_index] += (path[idx+1].value - node.value) * self.y[oob_indxs[oob_idx]]
+                        if threshold is None:
+                            corrected_feature_importance_bhq_oob[node.feature_index] += (path[idx+1].value - node.value) * self.y[oob_indxs[oob_idx]]
+                        feature_importance_oob[node.feature_index] += (path[idx+1].value - node.value) * self.y[oob_indxs[oob_idx]]
+            
+            feature_importance_oob /= len(oob_indxs)
+            corrected_feature_importance_bhq_oob /= len(oob_indxs)
+
+            corrected_mdi_bhq_oob += corrected_feature_importance_bhq_oob
+            mdi_oob += feature_importance_oob    
+
+
+            internal_nodes = estimator.traverse_internal()
+
+            for node in internal_nodes:
+                feature_importance[node.feature_index] += node.impurity_decrease
+
+                if node.p_val < 0.05:
+                    corrected_feature_importance[node.feature_index] += node.impurity_decrease
+                if threshold is not None and node.p_val < threshold:
+                    corrected_feature_importance_bhq[node.feature_index] += node.impurity_decrease
+                if threshold is None:
+                    corrected_feature_importance_bhq[node.feature_index] += node.impurity_decrease
+
+        feature_importance /= len(self.estimators)
+        corrected_feature_importance /= len(self.estimators)
+        corrected_feature_importance_bhq /= len(self.estimators)
+        corrected_mdi_bhq_oob /= len(self.estimators)
+        mdi_oob /= len(self.estimators)
+            
+        fi = sorted(enumerate(feature_importance), key=lambda x: x[1], reverse=True)
+        cfi = sorted(enumerate(corrected_feature_importance), key=lambda x: x[1], reverse=True)
+        cfi_bhq = sorted(enumerate(corrected_feature_importance_bhq), key=lambda x: x[1], reverse=True)
+        cfi_bhq_oob = sorted(enumerate(corrected_mdi_bhq_oob), key=lambda x: x[1], reverse=True)
+        fi_oob = sorted(enumerate(mdi_oob), key=lambda x: x[1], reverse=True)
+        feature_names = [f"feature_{i+1}" for i in range(len(fi))]
+        
+        fi_df = pd.DataFrame({
+            "Feature": [feature_names[i] for i, _ in fi],
+            "Importance": [score for _, score in fi]
+        })
+
+        cfi_df = pd.DataFrame({
+            "Feature": [feature_names[i] for i, _ in cfi],
+            "Importance": [score for _, score in cfi]
+        })
+
+        cfi_bhq_df = pd.DataFrame({
+            "Feature": [feature_names[i] for i, _ in cfi_bhq],
+            "Importance": [score for _, score in cfi_bhq]
+        })
+
+        cfi_bhq_oob_df = pd.DataFrame({
+            "Feature": [feature_names[i] for i, _ in cfi_bhq_oob],
+            "Importance": [score for _, score in cfi_bhq_oob]
+        })
+
+        fi_oob_df = pd.DataFrame({
+            "Feature": [feature_names[i] for i, _ in fi_oob],
+            "Importance": [score for _, score in fi_oob]
+        })
+
+        return fi_df, cfi_df, fi_oob_df, cfi_bhq_df, cfi_bhq_oob_df
+
+
+    def compute_oob_score(self):
+        oob_scores = np.zeros(self.n)
+        num_trees = np.zeros(self.n)
+
+        for estimator, oob_index in zip(self.estimators, self.oob_indices):
+            oob_scores[oob_index] += estimator.predict(self.X[oob_index])
+            num_trees[oob_index] += 1
+
+        oob_scores = np.where(num_trees > 0, oob_scores / num_trees, np.nan)
+        valid = ~np.isnan(oob_scores)
+
+        r_squared = 1 - np.sum((self.y[valid] - oob_scores[valid])**2) / np.sum((self.y[valid] - np.mean(self.y[valid]))**2)          
+        
+        return r_squared
+    
+    
 
 # Class TreeNode from CART.py
 class TreeNode:
-    def __init__(self, feature_index=None, threshold=None, pos=None,
+    def __init__(self, feature_index=None, threshold=None,
                  left=None, right=None, value=None, prev_branch=None,
                  prev_node=None, membership=None, depth=0,
-                 randomization=None, sd_rand=1., terminal=None, impurity_decrease = None, p_val = None):
+                 randomization=None, sd_rand=1., terminal=None, impurity_decrease = None, p_val = None, 
+                 subset_features = None):
         self.feature_index = feature_index  # Index of the feature to split on
         self.threshold = threshold  # Threshold value to split on
         self.left = left  # Left child node
@@ -27,10 +236,12 @@ class TreeNode:
         self.terminal = terminal
         self.impurity_decrease = impurity_decrease
         self.p_val = p_val
+        self.value = value
+        self.subset_features = subset_features
 
 class RRTree:
     def __init__(self, min_samples_split=2, max_depth=float('inf'),
-                 min_proportion=0.2, min_bucket=5, tau = 1):
+                 min_proportion=0.2, min_bucket=5, tau = 1, max_features = None):
         
         self.min_samples_split = min_samples_split
         self.max_depth = max_depth
@@ -45,6 +256,7 @@ class RRTree:
         self.inter_p_values = []
         self.selected_split = {}
         self.selected_splits = []
+        self.max_features = max_features
 
     def fit(self, X, y):
         
@@ -63,21 +275,24 @@ class RRTree:
         if prev_branch is None:
             prev_branch = []
 
-        if X.shape[0] < max(self.min_samples_split, 2) or depth >= self.max_depth:
+        if X.shape[0] < max(self.min_samples_split,2) or depth >= self.max_depth:
+            value = self._leaf_value(y)
             cur_node = TreeNode(terminal=True, depth=depth, membership=R_idx,
-                                prev_branch=prev_branch)
+                                prev_branch=prev_branch, value = value)
             self.terminal_nodes.append(cur_node)
             return cur_node
 
+        value = self._leaf_value(y)
         result = self._select_split(X, y, R_idx)
 
         if result is None:
+            value = self._leaf_value(y)
             cur_node = TreeNode(terminal=True, depth=depth, membership=R_idx,
-                                prev_branch=prev_branch)
+                                prev_branch=prev_branch, value = value)
             self.terminal_nodes.append(cur_node)
             return cur_node
 
-        X_left, y_left, R1_idx, X_right, y_right, R2_idx = result
+        X_left, y_left, R1_idx, X_right, y_right, R2_idx, feature_indices = result
 
         feature_idx = self.selected_split["feature_index"]
         threshold = self.selected_split["threshold"]
@@ -94,6 +309,7 @@ class RRTree:
         impurity_decrease = (len(y) / self.n) * np.var(y) - (len(y_left) / self.n) * np.var(y_left) - (len(y_right) / self.n) * np.var(y_right)
 
         cur_node = TreeNode(
+            value = value,
             left=left_subtree,
             right=right_subtree,
             depth=depth,
@@ -102,7 +318,8 @@ class RRTree:
             prev_branch=prev_branch,
             feature_index=feature_idx,
             threshold=threshold,
-            impurity_decrease = impurity_decrease
+            impurity_decrease = impurity_decrease, 
+            subset_features = feature_indices
         )
 
         left_subtree.prev_node = cur_node
@@ -113,6 +330,53 @@ class RRTree:
 
         return cur_node
 
+    def predict_node(self, node = None, x = None):
+        if node is None:
+            node = self.root
+
+        if node.terminal:
+            return node
+        
+        if x[node.feature_index] <= node.threshold:
+            return(self.predict_node(node.left, x))
+        else:
+            return(self.predict_node(node.right, x))
+        
+    def predict_nodes(self, X = None):
+        prediction = []
+        
+        for i in range(X.shape[0]):
+
+            x = X[i]
+
+            prediction.append(self.predict_node(x=x))
+
+        return np.array(prediction)
+
+    def predict_one(self, node = None, x = None):
+
+        if node is None:
+            node = self.root
+
+        if node.terminal:
+            return node.value
+        
+        if x[node.feature_index] <= node.threshold:
+            return(self.predict_one(node.left, x))
+        else:
+            return(self.predict_one(node.right, x))
+            
+    def predict(self, X = None):
+
+        prediction = []
+        
+        for i in range(X.shape[0]):
+
+            x = X[i]
+
+            prediction.append(self.predict_one(x=x))
+
+        return np.array(prediction)
 
     # Function for going through all nodes that have left and right child node
     def traverse_internal(self, node=None, result=None):
@@ -128,7 +392,6 @@ class RRTree:
         
         result.append(node)
         
-        # Recursion
         self.traverse_internal(node.left, result)
         self.traverse_internal(node.right, result)
         
@@ -171,28 +434,35 @@ class RRTree:
                 self.selected_splits.append({
                         "feature_index": i.feature_index,
                         "threshold": i.threshold,
-                        "direction": direction
+                        "direction": direction,
+                        "subset_features": i.subset_features
                     })    
-            
-            # CDF computed using quad
-            F_val_quad = self.quad_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
+                
+            if np.isinf(obs_r) or np.isnan(obs_r):
+                # If either P1 @ Y is zero or both P0@Y and P1@Y are zero, in that case, we already know any split is spurious. So we add node.p_val to be 1.
+                # If we compute using the quad_conditional_cdf without exception, quad function will run into error. 
+                node.p_val = 1
+            else:
+                # CDF computed using quad
+                F_val_quad = self.quad_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
 
-            # Adding p-value to node
-            node.p_val = 1 - F_val_quad
+                # Adding p-value to node
+                node.p_val = 1 - F_val_quad
+            
 
             # CDF computed using interpolation
             # F_val_inter = self.inter_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
 
-            self.quad_p_values.append(1 - F_val_quad)
-            # self.inter_p_values.append(1 - F_val_inter)
+            self.quad_p_values.append(node.p_val)
+            # self.inter_p_values.append(node.p_val)
             self.features.append(node.feature_index)
 
 
-            
-    
+    def _leaf_value(self, y):
+        return np.mean(y)
 
 
-    def _compute_split_scores(self, X, y):
+    def _compute_split_scores(self, X, y, subset_features = None):
 
         n_total = len(y)
         sum_total = np.sum(y)
@@ -202,8 +472,16 @@ class RRTree:
         raw_scores = []
         possible_splits = []
 
+        if subset_features is not None:
+            feature_indices = subset_features
+        elif self.max_features is not None:   
+            max_features = int(np.ceil(X.shape[1] * self.max_features))
+            feature_indices = np.random.choice(X.shape[1], max_features, replace = False)         
+        else:
+            feature_indices = range(X.shape[1])
+        
         # Loop through each feature
-        for feature_index in range(X.shape[1]):
+        for feature_index in feature_indices:
             
             # Sort data by feature
             sort_idx = np.argsort(X[:, feature_index])
@@ -255,12 +533,12 @@ class RRTree:
                 raw_scores.append(score)
                 possible_splits.append((threshold, feature_index))
                 
-        return raw_scores, possible_splits
+        return raw_scores, possible_splits, feature_indices
     
     
     def _select_split(self, X, y, R_idx):
 
-        raw_scores, possible_splits = self._compute_split_scores(X, y)      
+        raw_scores, possible_splits, subset_features = self._compute_split_scores(X, y)      
                 
         # This will lead to ending _build_tree
         if not raw_scores:
@@ -288,9 +566,9 @@ class RRTree:
         #Assigning X and Y to selected left and right regions
         X_left, y_left, X_right, y_right, R1_idx, R2_idx= _split(X, y, R_idx, feature_index, threshold)
 
-        return X_left, y_left, R1_idx, X_right, y_right, R2_idx
+        return X_left, y_left, R1_idx, X_right, y_right, R2_idx, subset_features
         
-
+    
 
     def selection_prob(self, X, y_reconstructed):
         
@@ -301,7 +579,7 @@ class RRTree:
         for split in self.selected_splits:
             
             # Recalculate all scores and possible splits based on reconstructed Y
-            raw_scores, possible_splits = self._compute_split_scores(current_X, y_reconstructed)
+            raw_scores, possible_splits, _ = self._compute_split_scores(current_X, y_reconstructed, split["subset_features"])
 
             # Initialize the selection score            
             chosen_score = None
