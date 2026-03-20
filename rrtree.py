@@ -633,10 +633,12 @@ class RRTree:
                 total_gain += gain
                 num_splits += 1
             
-        tau = self.tau / num_splits * total_gain
-
         if num_splits == 0 or total_gain == 0:                                        
             return [], [], feature_indices 
+        
+        tau = self.tau / num_splits * total_gain
+
+        
 
         # Loop through each feature
         for feature_index in feature_indices:

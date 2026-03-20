@@ -4,12 +4,31 @@ import glob
 tau_levels = [0.1, 0.5, 0.8, 1.0, 2.0, 10]
 noise_multipliers = [4, 100]
 min_bucket_levels = [2, 5, 10, 20, 30, 40, 50]
+sample_size_levels = [50,100,200,500]
 
 for mb in min_bucket_levels:
     for prefix in ["corrected_mdi_bhq", "naive_mdi"]:
         files = glob.glob(f"{prefix}_minbucket_{mb}_rep_*.csv")
         if files:
             pd.concat([pd.read_csv(f) for f in files]).to_csv(f"{prefix}_minbucket_{mb}_combined.csv", index=False)
+
+for mb in min_bucket_levels:
+    for prefix in ["corrected_mdi_bhq_oob", "mdi_oob"]:
+        files = glob.glob(f"{prefix}_minbucket_{mb}_rep_*.csv")
+        if files:
+            pd.concat([pd.read_csv(f) for f in files]).to_csv(f"{prefix}_minbucket_{mb}_combined.csv", index=False)
+
+for ss in sample_size_levels:
+    for prefix in ["corrected_mdi_bhq", "naive_mdi"]:
+        files = glob.glob(f"{prefix}_samplesize_{ss}_rep_*.csv")
+        if files:
+            pd.concat([pd.read_csv(f) for f in files]).to_csv(f"{prefix}_samplesize_{ss}_combined.csv", index=False)
+
+for ss in sample_size_levels:
+    for prefix in ["corrected_mdi_bhq_oob", "mdi_oob"]:
+        files = glob.glob(f"{prefix}_samplesize_{ss}_rep_*.csv")
+        if files:
+            pd.concat([pd.read_csv(f) for f in files]).to_csv(f"{prefix}_samplesize_{ss}_combined.csv", index=False)
 
 for multiplier in noise_multipliers:
     for tau in tau_levels:

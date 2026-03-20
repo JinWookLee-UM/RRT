@@ -14,7 +14,7 @@ def print_baseline_auc(filename, noise_multipliers):
         stats = df.groupby("method")["auc"].agg(                                                                                                                                                            
             mean="mean",
             se=lambda x: x.std() / np.sqrt(len(x))
-        ).reset_index().iloc[1:]     
+        ).reset_index()   
 
         stats["mean_se"] = stats.apply(lambda r: f"{r['mean']:.3f} ± {r['se']:.3f}", axis=1)
 
@@ -87,6 +87,107 @@ def plot_minbucket_importance_aggregated(results_dir, min_bucket_levels, p):
     plt.tight_layout()
     plt.show()
 
+def plot_samplesize_importance_aggregated(results_dir, sample_size_levels, p):
+
+    feature_names = [f"X{i+1}" for i in range(p)]
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+
+    for ax, prefix, ylabel in zip(axes,
+                                   ["corrected_mdi_bhq", "naive_mdi"],
+                                   ["Corrected MDI (BHQ)", "MDI"]):
+        mean_matrix = np.zeros((p, len(sample_size_levels)))
+        se_matrix = np.zeros((p, len(sample_size_levels)))
+
+        for j, mb in enumerate(sample_size_levels):
+            df = pd.read_csv(f"{results_dir}/{prefix}_samplesize_{mb}_combined.csv")
+            df["FeatureIdx"] = df["Feature"].str.extract(r"(\d+)").astype(int) - 1
+            stats = df.groupby("FeatureIdx")["Importance"].agg(["mean", "sem"]).sort_index()
+            mean_matrix[:, j] = stats["mean"].values
+            se_matrix[:, j] = stats["sem"].values
+
+        for i in range(p):
+            ax.plot(sample_size_levels, mean_matrix[i], marker="o", label=feature_names[i])
+            ax.fill_between(sample_size_levels,
+                            mean_matrix[i] - se_matrix[i],
+                            mean_matrix[i] + se_matrix[i],
+                            alpha=0.15)
+
+        ax.set_xlabel("Sample size")
+        ax.set_ylabel(ylabel)
+        ax.set_title(f"{ylabel}")
+        ax.legend(fontsize=8)
+        ax.grid(False)
+
+    plt.tight_layout()
+    plt.show()
+
+def plot_samplesize_importance_aggregated2(results_dir, sample_size_levels, p):
+
+    feature_names = [f"X{i+1}" for i in range(p)]
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+
+    for ax, prefix, ylabel in zip(axes,
+                                   ["corrected_mdi_bhq_oob", "mdi_oob"],
+                                   ["Corrected MDI_OOB (BHQ)", "MDI_OOB"]):
+        mean_matrix = np.zeros((p, len(sample_size_levels)))
+        se_matrix = np.zeros((p, len(sample_size_levels)))
+
+        for j, mb in enumerate(sample_size_levels):
+            df = pd.read_csv(f"{results_dir}/{prefix}_samplesize_{mb}_combined.csv")
+            df["FeatureIdx"] = df["Feature"].str.extract(r"(\d+)").astype(int) - 1
+            stats = df.groupby("FeatureIdx")["Importance"].agg(["mean", "sem"]).sort_index()
+            mean_matrix[:, j] = stats["mean"].values
+            se_matrix[:, j] = stats["sem"].values
+
+        for i in range(p):
+            ax.plot(sample_size_levels, mean_matrix[i], marker="o", label=feature_names[i])
+            ax.fill_between(sample_size_levels,
+                            mean_matrix[i] - se_matrix[i],
+                            mean_matrix[i] + se_matrix[i],
+                            alpha=0.15)
+
+        ax.set_xlabel("Sample size")
+        ax.set_ylabel(ylabel)
+        ax.set_title(f"{ylabel}")
+        ax.legend(fontsize=8)
+        ax.grid(False)
+
+    plt.tight_layout()
+    plt.show()
+
+def plot_minbucket_importance_aggregated2(results_dir, min_bucket_levels, p):
+
+    feature_names = [f"X{i+1}" for i in range(p)]
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+
+    for ax, prefix, ylabel in zip(axes,
+                                   ["corrected_mdi_bhq_oob", "mdi_oob"],
+                                   ["Corrected MDI_OOB (BHQ)", "MDI_OOB"]):
+        mean_matrix = np.zeros((p, len(min_bucket_levels)))
+        se_matrix = np.zeros((p, len(min_bucket_levels)))
+
+        for j, mb in enumerate(min_bucket_levels):
+            df = pd.read_csv(f"{results_dir}/{prefix}_minbucket_{mb}_combined.csv")
+            df["FeatureIdx"] = df["Feature"].str.extract(r"(\d+)").astype(int) - 1
+            stats = df.groupby("FeatureIdx")["Importance"].agg(["mean", "sem"]).sort_index()
+            mean_matrix[:, j] = stats["mean"].values
+            se_matrix[:, j] = stats["sem"].values
+
+        for i in range(p):
+            ax.plot(min_bucket_levels, mean_matrix[i], marker="o", label=feature_names[i])
+            ax.fill_between(min_bucket_levels,
+                            mean_matrix[i] - se_matrix[i],
+                            mean_matrix[i] + se_matrix[i],
+                            alpha=0.15)
+
+        ax.set_xlabel("Minimum leaf size")
+        ax.set_ylabel(ylabel)
+        ax.set_title(f"{ylabel}")
+        ax.legend(fontsize=8)
+        ax.grid(False)
+
+    plt.tight_layout()
+    plt.show()
 
 
 

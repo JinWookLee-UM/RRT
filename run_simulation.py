@@ -77,77 +77,152 @@ def generate_simulation_data0(n, sigma):
                                                                             
     return X, y, X_test, y_test
 
-
-def generate_simulation_data5(n, sigma):
-      p = 15
-      X1 = np.random.binomial(1, 0.5, size = n)                                   
-      X2 = np.random.randint(0, 4, size = n)                                                                                                         
-      X = np.column_stack([X1,X2,[np.random.randint(0, 2**(i+1) * 10, size=n) for i in       
-  range(p)]])                                                                    
-                                                                                                                                
-      y = X[:, 0] / np.std(X[:, 0]) + X[:, 1] /np.std(X[:, 1])+ X[:, 2] / np.std(X[:, 2]) + np.random.normal(0, sigma, size=n)
+def generate_simulation_data1(n, sigma):                             
+    X1 = np.random.binomial(1, 0.5, size = n)                                   
+    X2 = np.random.randint(0, 4, size = n)
+    X3 = np.random.randint(0, 10, size = n)                                     
+    X4 = np.random.randint(0, 20, size = n)
+    X5 = np.random.randint(0, 40, size = n)
+    X6 = np.random.normal(0,1, size = n)
+    X7 = np.random.normal(0,1,size = n)
+    X8 = 0.8 * X7 + np.sqrt(1 - 0.8**2) * np.random.normal(0,1,size = n)
                                                                                 
-      X_test = np.column_stack([np.random.randint(0, 2*(i+1), size=n) for i in  
-  range(p)])                                                                    
-      y_test = X_test[:, 0]/ np.std(X[:, 0]) + X_test[:, 1]/ np.std(X[:, 1]) + X_test[:, 2]/np.std(X[:, 2]) + np.random.normal(0, sigma, size=n)                                            
-   
-      return X, y, X_test, y_test
-
-def generate_simulation_data6(n, sigma):
-      p = 15                                                                                                         
-      X = np.column_stack([np.random.randint(0, 20*(i+1), size=n) for i in       
-  range(p)])                                                                    
-                                                                                                                                
-      y = X[:, 12] / np.std(X[:, 12]) + X[:, 13] /np.std(X[:, 13])+ X[:, 14] / np.std(X[:, 14]) + np.random.normal(0, sigma, size=n)
+    X = np.column_stack([X1, X2, X3, X4, X5, X6, X7])
+    y = 0.5 * X1 / np.std(X1) + 0.3 * X3 / np.std(X3) + 0.1 * X5 / np.std(X5) + np.random.normal(0,sigma, size = n)
+    # y = 0.5 * X1 / np.std(X1) + 0.3 * X5 / np.std(X5) + 0.1 * X7 / np.std(X7) + np.random.normal(0,sigma, size = n)
+    # y = X1 / np.std(X1) + np.random.normal(0, sigma, size=n) 
+    # y = X6 / np.std(X6) + np.random.normal(0, sigma, size=n)  
+    # y = X1 / np.std(X1) + X6 / np.std(X6) + X7 / np.std(X7) + np.random.normal(0, sigma, size=n) 
+    # y = X1 / np.std(X1) + 2* X6 / np.std(X6) + 2* X7 / np.std(X7) + np.random.normal(0, sigma, size=n)  
+    # #y = 0.5 * X1 * X5 / np.std(X1*X5) + 0.3 * X2*X3*X4 / np.std(X2*X3*X4) + np.random.normal(0,sigma,size=n)
+    #y = 0.5 * X1 * X5 / np.std(X1*X5) + 0.3 * X2 / np.std(X2) + np.random.normal(0,sigma,size=n)
+    # y = 0.5 * X1 / np.std(X1) + 0.3 * X3 / np.std(X3) + 0.1 * X5 / np.std(X5) + np.random.normal(0,sigma, size = n)
+    # y = 0.5 * X1 / np.std(X1) + 0.3 * X5 / np.std(X5) + 0.1 * X7 / np.std(X7) + np.random.normal(0,sigma, size = n)
+    # y = X1 / np.std(X1) + np.random.normal(0, sigma, size=n) 
+    # y = X6 / np.std(X6) + np.random.normal(0, sigma, size=n)  
+    # y = X1 / np.std(X1) + X6 / np.std(X6) + X7 / np.std(X7) + np.random.normal(0, sigma, size=n) 
+    # y = X1 / np.std(X1) + 2* X6 / np.std(X6) + 2* X7 / np.std(X7) + np.random.normal(0, sigma, size=n)                         
                                                                                 
-      X_test = np.column_stack([np.random.randint(0, 2*(i+1), size=n) for i in  
-  range(p)])                                                                    
-      y_test = X_test[:, 12]/ np.std(X[:, 12]) + X_test[:, 13]/ np.std(X[:, 13]) + X_test[:, 14]/np.std(X[:, 14]) + np.random.normal(0, sigma, size=n)                                            
-   
-      return X, y, X_test, y_test
-
-def generate_simulation_data4(n, sigma):                             
-      X1 = np.random.binomial(1, 0.5, size = n)                                   
-      X2 = np.random.randint(0, 4, size = n)
-      X3 = np.random.randint(0, 10, size = n)                                     
-      X4 = np.random.randint(0, 20, size = n)
-      X5 = np.random.randint(0, 80, size = n)
-                                                                                
-      X = np.column_stack([X1, X2, X3, X4, X5])
-      y = 2* X1 / np.std(X1) + X5 / np.std(X5)  + np.random.normal(0, sigma, size=n)                               
-                                                                                
-      X_test = np.column_stack([                                                                                     
+    X_test = np.column_stack([                                                                                     
           np.random.binomial(1, 0.5, size=n),                                   
           np.random.randint(0, 4, size=n),                                      
           np.random.randint(0, 10, size=n),                                     
           np.random.randint(0, 20, size=n),
-          np.random.randint(0, 40, size = n)                                      
+          np.random.randint(0, 40, size = n),
+          np.random.normal(0,1,size = n),
+          np.random.normal(0,1,size = n)                                     
       ])                                                                        
-      y_test = X_test[:, 1] + X_test[:, 4] + np.random.normal(0, sigma, size=n)
+    y_test = X_test[:, 5] / np.std(X_test[:, 5]) + np.random.normal(0, sigma, size=n)
                                                                                 
-      return X, y, X_test, y_test
+    return X, y, X_test, y_test
 
 
-def generate_simulation_data3(n, sigma):                             
-      X1 = np.random.normal(0, 1, size=n)
-      X2 = np.random.binomial(1, 0.5, size=n)                                   
-      X3 = np.random.randint(0, 4, size=n)
-      X4 = np.random.randint(0, 10, size=n)                                     
-      X5 = np.random.randint(0, 20, size=n)
+# def generate_simulation_data5(n, sigma):
+#       p = 15
+#       X1 = np.random.binomial(1, 0.5, size = n)                                   
+#       X2 = np.random.randint(0, 4, size = n)                                                                                                         
+#       X = np.column_stack([X1,X2,[np.random.randint(0, 2**(i+1) * 10, size=n) for i in       
+#   range(p)]])                                                                    
+                                                                                                                                
+#       y = X[:, 0] / np.std(X[:, 0]) + X[:, 1] /np.std(X[:, 1])+ X[:, 2] / np.std(X[:, 2]) + np.random.normal(0, sigma, size=n)
                                                                                 
-      X = np.column_stack([X1, X2, X3, X4, X5])
-      y = X2 + np.random.normal(0, sigma, size=n)                               
+#       X_test = np.column_stack([np.random.randint(0, 2*(i+1), size=n) for i in  
+#   range(p)])                                                                    
+#       y_test = X_test[:, 0]/ np.std(X[:, 0]) + X_test[:, 1]/ np.std(X[:, 1]) + X_test[:, 2]/np.std(X[:, 2]) + np.random.normal(0, sigma, size=n)                                            
+   
+#       return X, y, X_test, y_test
+
+# def generate_simulation_data6(n, sigma):
+#       p = 15                                                                                                         
+#       X = np.column_stack([np.random.randint(0, 20*(i+1), size=n) for i in       
+#   range(p)])                                                                    
+                                                                                                                                
+#       y = X[:, 12] / np.std(X[:, 12]) + X[:, 13] /np.std(X[:, 13])+ X[:, 14] / np.std(X[:, 14]) + np.random.normal(0, sigma, size=n)
                                                                                 
-      X_test = np.column_stack([                                                
-          np.random.normal(0, 1, size=n),                                       
+#       X_test = np.column_stack([np.random.randint(0, 2*(i+1), size=n) for i in  
+#   range(p)])                                                                    
+#       y_test = X_test[:, 12]/ np.std(X[:, 12]) + X_test[:, 13]/ np.std(X[:, 13]) + X_test[:, 14]/np.std(X[:, 14]) + np.random.normal(0, sigma, size=n)                                            
+   
+#       return X, y, X_test, y_test
+
+
+def generate_simulation_data5(n, sigma):                             
+    X1 = np.random.binomial(1, 0.5, size = n)                                   
+    X2 = np.random.randint(0, 4, size = n)
+    X3 = np.random.randint(0, 10, size = n)                                     
+    X4 = np.random.randint(0, 20, size = n)
+    X5 = np.random.randint(0, 40, size = n)
+    X6 = np.random.normal(0,1, size = n)
+    X7 = np.random.normal(0,1,size = n)
+                                                                                
+    X = np.column_stack([X1, X2, X3, X4, X5, X6, X7])
+    y = X6 / np.std(X6) + np.random.normal(0, sigma, size=n)                               
+                                                                                
+    X_test = np.column_stack([                                                                                     
           np.random.binomial(1, 0.5, size=n),                                   
           np.random.randint(0, 4, size=n),                                      
           np.random.randint(0, 10, size=n),                                     
-          np.random.randint(0, 20, size=n)                                      
+          np.random.randint(0, 20, size=n),
+          np.random.randint(0, 40, size = n),
+          np.random.normal(0,1,size = n),
+          np.random.normal(0,1,size = n)                                     
       ])                                                                        
-      y_test = X_test[:, 1] + np.random.normal(0, sigma, size=n)
+    y_test = X_test[:, 5] / np.std(X_test[:, 5]) + np.random.normal(0, sigma, size=n)
                                                                                 
-      return X, y, X_test, y_test
+    return X, y, X_test, y_test
+
+def generate_simulation_data4(n, sigma):                             
+    X1 = np.random.binomial(1, 0.5, size = n)                                   
+    X2 = np.random.randint(0, 4, size = n)
+    X3 = np.random.randint(0, 10, size = n)                                     
+    X4 = np.random.randint(0, 20, size = n)
+    X5 = np.random.randint(0, 40, size = n)
+    X6 = np.random.normal(0,1, size = n)
+    X7 = np.random.normal(0,1,size = n)
+                                                                                
+    X = np.column_stack([X1, X2, X3, X4, X5, X6, X7])
+    y = X6 / np.std(X6) + np.random.normal(0, sigma, size=n)                               
+                                                                                
+    X_test = np.column_stack([                                                                                     
+          np.random.binomial(1, 0.5, size=n),                                   
+          np.random.randint(0, 4, size=n),                                      
+          np.random.randint(0, 10, size=n),                                     
+          np.random.randint(0, 20, size=n),
+          np.random.randint(0, 40, size = n),
+          np.random.normal(0,1,size = n),
+          np.random.normal(0,1,size = n)                                     
+      ])                                                                        
+    y_test = X_test[:, 5] / np.std(X_test[:, 5]) + np.random.normal(0, sigma, size=n)
+                                                                                
+    return X, y, X_test, y_test
+
+
+def generate_simulation_data3(n, sigma):                             
+    X1 = np.random.binomial(1, 0.5, size = n)                                   
+    X2 = np.random.randint(0, 4, size = n)
+    X3 = np.random.randint(0, 10, size = n)                                     
+    X4 = np.random.randint(0, 20, size = n)
+    X5 = np.random.randint(0, 40, size = n)
+    X6 = np.random.normal(0,1, size = n)
+    X7 = np.random.normal(0,1,size = n)
+                                                                                
+    X = np.column_stack([X1, X2, X3, X4, X5, X6, X7])
+    y = X1 / np.std(X1) + np.random.normal(0, sigma, size=n) 
+    # y = X6 / np.std(X6) + np.random.normal(0, sigma, size=n)  
+    # y = X1 / np.std(X1) + X6 / np.std(X6) + X7 / np.std(X7) + np.random.normal(0, sigma, size=n)                                  
+                                                                                
+    X_test = np.column_stack([                                                                                      
+        np.random.binomial(1, 0.5, size=n),                                   
+        np.random.randint(0, 4, size=n),                                      
+        np.random.randint(0, 10, size=n),                                     
+        np.random.randint(0, 20, size=n), 
+        np.random.randint(0, 40, size = n),
+        np.random.normal(0, 1, size=n), 
+        np.random.normal(0, 1, size=n)                                      
+    ])                                                                        
+    y_test = X_test[:, 1] + np.random.normal(0, sigma, size=n)
+                                                                                
+    return X, y, X_test, y_test
 
 
 def _compute_auc(relevant_columns, p, results):
@@ -181,17 +256,17 @@ def generate_simulation_data2(n, p, noise_multiplier):
     return X, y, X_test, y_test, relevant_columns
 
 
-def generate_simulation_data1(a, b, n, p, sigma):
-    X = np.random.normal(loc=0, scale=1, size=(n, p))
-    mu = b * ((X[:,0] <= 0) * (1 + a * (X[:,1] > 0) + (X[:,2] * X[:,1] > 0)))
-    noise = np.random.normal(loc=0, scale=sigma, size=n)
-    y = mu + noise
-    X_test = np.random.normal(loc=0, scale=1, size=(n, p))
-    mu = b * ((X_test[:,0] <= 0) * (1 + a * (X_test[:,1] > 0) + (X_test[:,2] * X_test[:,1] > 0)))
-    noise = np.random.normal(loc=0, scale=sigma, size=n)
-    y_test = mu + noise
+# def generate_simulation_data1(a, b, n, p, sigma):
+#     X = np.random.normal(loc=0, scale=1, size=(n, p))
+#     mu = b * ((X[:,0] <= 0) * (1 + a * (X[:,1] > 0) + (X[:,2] * X[:,1] > 0)))
+#     noise = np.random.normal(loc=0, scale=sigma, size=n)
+#     y = mu + noise
+#     X_test = np.random.normal(loc=0, scale=1, size=(n, p))
+#     mu = b * ((X_test[:,0] <= 0) * (1 + a * (X_test[:,1] > 0) + (X_test[:,2] * X_test[:,1] > 0)))
+#     noise = np.random.normal(loc=0, scale=sigma, size=n)
+#     y_test = mu + noise
 
-    return X, y, X_test, y_test
+#     return X, y, X_test, y_test
 
 
 
@@ -380,6 +455,134 @@ def _minbucket_single_forest(arg):
         "Importance": [score for _, score in classic_mdi_sorted]
     })
     classic_mdi_df.to_csv(f"naive_mdi_minbucket_{min_bucket}_rep_{job_id}.csv", index=False)
+
+def _minbucket_single_forest2(arg):
+
+    X, y, X_test, y_test, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth = arg
+
+    # RRT forest
+    forest = randomForest(
+        n_estimators=n_estimators,
+        max_features=max_features,
+        min_samples_split=min_samples_split,
+        max_depth=max_depth,
+        min_bucket=min_bucket,
+        min_proportion=min_proportion,
+        tau=tau
+    )
+    forest.fit(X, y)
+
+    job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
+    forest.corrected_mdi_bhq_oob.to_csv(f"corrected_mdi_bhq_oob_minbucket_{min_bucket}_rep_{job_id}.csv", index=False)
+
+    # forest.corrected_mdi_bhq_oob.to_csv(f"corrected_mdi_bhq_oob_minbuclet_{min_bucket}_rep_{job_id}.csv", index = False)
+
+    # Sklearn naive MDI
+    classic_forest = RandomForestRegressor(
+        n_estimators=n_estimators,
+        max_features=max_features,
+        min_samples_split=min_samples_split,
+        min_samples_leaf=min_bucket,
+        max_depth=None if max_depth == float('inf') else max_depth,
+        n_jobs=int(os.environ.get("SLURM_CPUS_PER_TASK", cpu_count()))
+    )
+    classic_forest.fit(X, y)
+
+    mdi_oob = _compute_mdi_oob_sklearn(classic_forest, X, y)
+
+    feature_names = [f"feature_{i+1}" for i in range(len(mdi_oob))]
+    mdi_oob_sorted = sorted(enumerate(mdi_oob), key=lambda x: x[1], reverse=True)
+    mdi_oob_df = pd.DataFrame({
+        "Feature": [feature_names[i] for i, _ in mdi_oob_sorted],
+        "Importance": [score for _, score in mdi_oob_sorted]
+    })
+    mdi_oob_df.to_csv(f"mdi_oob_minbucket_{min_bucket}_rep_{job_id}.csv", index=False)
+
+
+def _samplesize_single_forest(arg):
+
+    X, y, X_test, y_test, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth = arg
+
+    
+
+    # RRT forest
+    forest = randomForest(
+        n_estimators=n_estimators,
+        max_features=max_features,
+        min_samples_split=min_samples_split,
+        max_depth=max_depth,
+        min_bucket=min_bucket,
+        min_proportion=min_proportion,
+        tau=tau
+    )
+    forest.fit(X, y)
+
+    job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
+    forest.corrected_mdi_bhq.to_csv(f"corrected_mdi_bhq_samplesize_{X.shape[0]}_rep_{job_id}.csv", index=False)
+
+    # forest.corrected_mdi_bhq_oob.to_csv(f"corrected_mdi_bhq_oob_minbuclet_{min_bucket}_rep_{job_id}.csv", index = False)
+
+    # Sklearn naive MDI
+    classic_forest = RandomForestRegressor(
+        n_estimators=n_estimators,
+        max_features=max_features,
+        min_samples_split=min_samples_split,
+        min_samples_leaf=min_bucket,
+        max_depth=None if max_depth == float('inf') else max_depth,
+        n_jobs=int(os.environ.get("SLURM_CPUS_PER_TASK", cpu_count()))
+    )
+    classic_forest.fit(X, y)
+
+    classic_mdi = classic_forest.feature_importances_
+    feature_names = [f"feature_{i+1}" for i in range(len(classic_mdi))]
+    classic_mdi_sorted = sorted(enumerate(classic_mdi), key=lambda x: x[1], reverse=True)
+    classic_mdi_df = pd.DataFrame({
+        "Feature": [feature_names[i] for i, _ in classic_mdi_sorted],
+        "Importance": [score for _, score in classic_mdi_sorted]
+    })
+    classic_mdi_df.to_csv(f"naive_mdi_samplesize_{X.shape[0]}_rep_{job_id}.csv", index=False)
+
+def _samplesize_single_forest2(arg):
+
+    X, y, X_test, y_test, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth = arg
+
+    # RRT forest
+    forest = randomForest(
+        n_estimators=n_estimators,
+        max_features=max_features,
+        min_samples_split=min_samples_split,
+        max_depth=max_depth,
+        min_bucket=min_bucket,
+        min_proportion=min_proportion,
+        tau=tau
+    )
+    forest.fit(X, y)
+
+    job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
+    forest.corrected_mdi_bhq_oob.to_csv(f"corrected_mdi_bhq_oob_samplesize_{X.shape[0]}_rep_{job_id}.csv", index=False)
+
+    # forest.corrected_mdi_bhq_oob.to_csv(f"corrected_mdi_bhq_oob_minbuclet_{min_bucket}_rep_{job_id}.csv", index = False)
+
+    # Sklearn naive MDI
+    classic_forest = RandomForestRegressor(
+        n_estimators=n_estimators,
+        max_features=max_features,
+        min_samples_split=min_samples_split,
+        min_samples_leaf=min_bucket,
+        max_depth=None if max_depth == float('inf') else max_depth,
+        n_jobs=int(os.environ.get("SLURM_CPUS_PER_TASK", cpu_count()))
+    )
+    classic_forest.fit(X, y)
+
+    mdi_oob = _compute_mdi_oob_sklearn(classic_forest, X, y)
+
+    feature_names = [f"feature_{i+1}" for i in range(len(mdi_oob))]
+    mdi_oob_sorted = sorted(enumerate(mdi_oob), key=lambda x: x[1], reverse=True)
+    mdi_oob_df = pd.DataFrame({
+        "Feature": [feature_names[i] for i, _ in mdi_oob_sorted],
+        "Importance": [score for _, score in mdi_oob_sorted]
+    })
+    mdi_oob_df.to_csv(f"mdi_oob_samplesize_{X.shape[0]}_rep_{job_id}.csv", index=False)
 
 
 def _null_single_forest(arg):
@@ -613,18 +816,26 @@ if __name__ == '__main__':
     min_proportion = 0.2
     max_depth = float('inf')
     n_estimators = 100
+    min_bucket = 2
     min_bucket_levels = [2, 5, 10, 20, 30, 40, 50]
+    sample_size_levels = [50,100,200,500]
+
+    for ss in sample_size_levels:
+        sim_data1 = generate_simulation_data1(n = ss, sigma = 1)
+        arg = (*sim_data1, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth)
+        _samplesize_single_forest2(arg)
+
 
     # (null data) Simulation_Results9
-    sim_data0 = generate_simulation_data0(n = 200, sigma = 1)
-    for mb in min_bucket_levels:
-        arg = (*sim_data0, n_estimators, max_features, min_samples_split, min_proportion, mb, tau, max_depth)
-        _minbucket_single_forest(arg)
+    # sim_data0 = generate_simulation_data0(n = 200, sigma = 1)
+    # for mb in min_bucket_levels:
+    #     arg = (*sim_data0, n_estimators, max_features, min_samples_split, min_proportion, mb, tau, max_depth)
+    #     _minbucket_single_forest(arg)
 
-    # sim_data1 = generate_simulation_data1(a=1, b=2, n=n, p=p, sigma=sigma)
+    # sim_data1 = generate_simulation_data1(n = 200, sigma = 1)
     # for mb in min_bucket_levels:
     #     arg = (*sim_data1, n_estimators, max_features, min_samples_split, min_proportion, mb, tau, max_depth)
-    #     _minbucket_single_forest(arg)
+    #     _minbucket_single_forest2(arg)
 
     
     # sim_data3 = generate_simulation_data3(n = 200, sigma = 1)
