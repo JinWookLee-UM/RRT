@@ -6,6 +6,23 @@ import pickle
 import glob
 import pandas as pd 
 
+def print_pertau_boxplot(filename):
+    df = pd.read_csv(filename)
+    sns.boxplot(x = "tau", y = "r_squared", data = df)
+    plt.xlabel(r"$\tau^{*}$")
+    plt.ylabel("R-squared")
+    plt.tight_layout()
+    plt.show()
+
+def print_oob_boxplot(filename):
+    df = pd.read_csv(filename)
+    sns.boxplot(x = "tau", y = "oob_score", data = df)
+    plt.xlabel(r"$\tau^{*}$")
+    plt.ylabel("Oob Score")
+    plt.tight_layout()
+    plt.show()
+ 
+
 
 def print_baseline_auc(filename, noise_multipliers):
       
@@ -47,7 +64,7 @@ def plot_mdi_table(filename, tau_levels, noise_multipliers):
         long_df["mean_se"] = long_df.apply(lambda r: f"{r['mean']:.3f} ± {r['se']:.3f}", axis=1)
 
         table = long_df.pivot_table(index="method", columns="tau", values="mean_se", aggfunc="first")
-        keep = ["mdi", "corrected_mdi", "corrected_mdi_bhq", "corrected_mdi_bhq_oob"]                                    
+        keep = ["mdi", "corrected_mdi", "corrected_mdi_bhq"]                                    
         table = table.loc[keep] 
         print(f"\nNoise multiplier = {multiplier}")
         display(table)
@@ -356,6 +373,35 @@ def plot_table(results, tau, threshold = 0.05):
     plt.title(f"Split by Feature -- tau={tau}")
     plt.show()
  
+def plot_pvals(results, tau):
+    
+    p_vals = results
+
+    #Empirical cdf
+    plt.figure(figsize=(8, 5))
+    sns.ecdfplot(p_vals, color="blue", label="p-values")
+    plt.plot([0, 1], [0, 1], linestyle="--", color="red", label="Expected (Uniform)")
+    plt.xlabel("P-value")
+    plt.ylabel("ECDF")
+    plt.title(f"Empirical CDF of P-values of all splits-- tau{tau}")
+    plt.legend()
+    plt.grid(True, linestyle="--", alpha=0.5)
+    plt.show()
+
+    # Q-Q Plot
+    plt.figure(figsize=(8, 5))
+    sorted_p_values= np.sort(p_vals)
+    theoretical_quantiles = np.linspace(0, 1, len(p_vals))
+
+    plt.plot(theoretical_quantiles, sorted_p_values, marker = ".", linestyle='', color="blue",
+            label="P-values")
+    plt.plot([0, 1], [0, 1], linestyle="--", color="red", label="Expected (Uniform)")
+    plt.xlabel("Theoretical Uniform Quantiles")
+    plt.ylabel("Empirical P-values")
+    plt.title(f"Q-Q Plot: P-values of all splits-- tau{tau}")
+    plt.legend()
+    plt.grid(True, linestyle="--", alpha=0.5)
+    plt.show()
 
 def plot(results, tau):
         

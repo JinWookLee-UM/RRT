@@ -12,22 +12,21 @@ from multiprocessing import Pool, cpu_count
 import os
 from scipy.interpolate import PchipInterpolator
 
+
 def fit_trees(arg):
 
     X, y, min_samples_split, max_depth, min_proportion, min_bucket, tau, max_features = arg
-    idxs = np.arange(X.shape[0])
-    selected_idxs = np.random.choice(idxs, len(idxs), replace = True)
-    OOB_idx = np.setdiff1d(idxs, selected_idxs)
-    
+
     tree = RRTree(min_samples_split = min_samples_split, max_depth = max_depth, 
                             min_proportion= min_proportion, min_bucket = min_bucket, tau = tau, 
                             max_features = max_features)
-    tree.fit(X[selected_idxs], y[selected_idxs])
+    tree.fit(X, y)
     tree.compute_p_values()
 
-    return tree, OOB_idx
+    return tree
 
 class randomForest:
+
     def __init__(self, max_depth = None, n_estimators = None, max_features = None, 
                  min_samples_split = None, min_proportion = None,
                  min_bucket = None, tau = None):
@@ -44,10 +43,8 @@ class randomForest:
         self.y = y
         self.n = X.shape[0]
         self.estimators = []
-        self.oob_indices = []
-        self.estimators, self.oob_indices = self.bootstrap_samples(X,y)
-        self.mdi, self.corrected_mdi, self.mdi_oob, self.corrected_mdi_bhq, self.corrected_mdi_bhq_oob = self.compute_MDI2()
-        self.oob_score = self.compute_oob_score()
+        self.estimators= self.bootstrap_samples(X,y)
+        self.mdi, self.corrected_mdi, self.corrected_mdi_bhq = self.compute_MDI2()
 
     
     
@@ -69,10 +66,7 @@ class randomForest:
         # Filtering out any none values
         simulation_results = [r for r in simulation_results if r is not None]
 
-        # Currently a list of (tree, oob_index) tuples
-        trees, OOB_idxs =  zip(*simulation_results)
-
-        return trees, OOB_idxs
+        return simulation_results
     
     # Without pool implementation
     # def bootstrap_samples(self, X, y):
@@ -109,9 +103,6 @@ class randomForest:
         corrected_feature_importance = np.zeros(p)
         corrected_feature_importance_bhq = np.zeros(p)
 
-        corrected_mdi_bhq_oob = np.zeros(p)
-        mdi_oob = np.zeros(p)
-
         p_vals = []
         for estimator in self.estimators:
             p_vals.extend(estimator.inter_p_values)
@@ -119,30 +110,7 @@ class randomForest:
 
         threshold = compute_forest_threshold(p_vals, 0.05)
 
-        for estimator, oob_indxs in zip(self.estimators,self.oob_indices):
-            corrected_feature_importance_bhq_oob = np.zeros(p)
-            feature_importance_oob = np.zeros(p)
-            nodes = estimator.predict_nodes(X = self.X[oob_indxs])
-
-            paths = []
-            for node in nodes:
-                paths.append(get_path_to_root(node))
-
-            for oob_idx, path in enumerate(paths):
-                path = path[::-1] 
-            
-                for idx, node in enumerate(path):
-                    if idx + 1 <len(path):
-                        if (threshold is not None and node.p_val < threshold) or (threshold is None):
-                            corrected_feature_importance_bhq_oob[node.feature_index] += (path[idx+1].value - node.value) * self.y[oob_indxs[oob_idx]]
-                        feature_importance_oob[node.feature_index] += (path[idx+1].value - node.value) * self.y[oob_indxs[oob_idx]]
-            
-            feature_importance_oob /= len(oob_indxs)
-            corrected_feature_importance_bhq_oob /= len(oob_indxs)
-
-            corrected_mdi_bhq_oob += corrected_feature_importance_bhq_oob
-            mdi_oob += feature_importance_oob    
-
+        for estimator in self.estimators:
 
             internal_nodes = estimator.traverse_internal()
 
@@ -157,14 +125,11 @@ class randomForest:
         feature_importance /= len(self.estimators)
         corrected_feature_importance /= len(self.estimators)
         corrected_feature_importance_bhq /= len(self.estimators)
-        corrected_mdi_bhq_oob /= len(self.estimators)
-        mdi_oob /= len(self.estimators)
+
             
         fi = sorted(enumerate(feature_importance), key=lambda x: x[1], reverse=True)
         cfi = sorted(enumerate(corrected_feature_importance), key=lambda x: x[1], reverse=True)
         cfi_bhq = sorted(enumerate(corrected_feature_importance_bhq), key=lambda x: x[1], reverse=True)
-        cfi_bhq_oob = sorted(enumerate(corrected_mdi_bhq_oob), key=lambda x: x[1], reverse=True)
-        fi_oob = sorted(enumerate(mdi_oob), key=lambda x: x[1], reverse=True)
         feature_names = [f"feature_{i+1}" for i in range(len(fi))]
         
         fi_df = pd.DataFrame({
@@ -182,17 +147,9 @@ class randomForest:
             "Importance": [score for _, score in cfi_bhq]
         })
 
-        cfi_bhq_oob_df = pd.DataFrame({
-            "Feature": [feature_names[i] for i, _ in cfi_bhq_oob],
-            "Importance": [score for _, score in cfi_bhq_oob]
-        })
+    
 
-        fi_oob_df = pd.DataFrame({
-            "Feature": [feature_names[i] for i, _ in fi_oob],
-            "Importance": [score for _, score in fi_oob]
-        })
-
-        return fi_df, cfi_df, fi_oob_df, cfi_bhq_df, cfi_bhq_oob_df
+        return fi_df, cfi_df, cfi_bhq_df
 
     def compute_MDI(self):
 
@@ -540,18 +497,18 @@ class RRTree:
                 node.p_val = 1
             else:
                 # CDF computed using quad
-                # F_val_quad = self.quad_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
+                #F_val_quad = self.quad_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
                 F_val_inter = self.inter_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
 
                 # Adding p-value to node
-                # node.p_val = 1 - F_val_quad
+                #node.p_val = 1 - F_val_quad
                 node.p_val = 1 - F_val_inter
             
 
             # CDF computed using interpolation
             # F_val_inter = self.inter_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
 
-            # self.quad_p_values.append(node.p_val)
+            #self.quad_p_values.append(node.p_val)
             self.inter_p_values.append(node.p_val)
             self.features.append(node.feature_index)
 
@@ -803,10 +760,10 @@ class RRTree:
         return num / den
 
     # Computing cdf using the interpolation method
-    def inter_conditional_cdf(self, obs_r, m, R0, R1, P2Y, T, ngrid=10000, ncoarse=30):
+    def inter_conditional_cdf(self, obs_r, m, R0, R1, P2Y, T, ngrid=10000, ncoarse=200):
         
         # Manually adjusting grid_width. Do you calculate 99.5th percentile on the uncorrected f_density?
-        grid_width = f.ppf(0.995, dfn=1, dfd=m-2) 
+        grid_width = f.ppf(0.995, dfn=1, dfd=m-2) + 0.1
         # Using a squared grid to assign more points near zero and less to the right. The density goes to infinity at zero
         sqrt_grid = np.linspace(np.sqrt(0.00001), np.sqrt(grid_width), ngrid)
         grid = sqrt_grid ** 2  

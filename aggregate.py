@@ -1,10 +1,15 @@
 import pandas as pd
 import glob
 
-tau_levels = [0.1, 0.5, 0.8, 1.0, 2.0, 10]
+tau_levels = [0.01, 0.1, 0.5, 1, 2, 4, 8, 16]
+
 noise_multipliers = [4, 100]
 min_bucket_levels = [2, 5, 10, 20, 30, 40, 50]
 sample_size_levels = [50,100,200,500]
+
+files = glob.glob(f"forest_r_squared_tau_*_rep_*.csv")
+if files: 
+    pd.concat([pd.read_csv(f) for f in files]).to_csv(f"forest_r_squared_combined.csv", index= False)
 
 for mb in min_bucket_levels:
     for prefix in ["corrected_mdi_bhq", "naive_mdi"]:
@@ -32,7 +37,7 @@ for ss in sample_size_levels:
 
 for multiplier in noise_multipliers:
     for tau in tau_levels:
-        for prefix in ["mdi", "corrected_mdi", "mdi_oob", "corrected_mdi_bhq", "corrected_mdi_bhq_oob"]:
+        for prefix in ["mdi", "corrected_mdi", "corrected_mdi_bhq"]:
             files = glob.glob(f"{prefix}_alt_tau_{tau}_*_noisemultiplier_{multiplier}.csv")
             if files:
                 pd.concat([pd.read_csv(f) for f in files]).to_csv(f"{prefix}_combined_tau_{tau}_noisemultiplier_{multiplier}.csv", index=False)
