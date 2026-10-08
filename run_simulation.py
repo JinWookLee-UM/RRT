@@ -2,15 +2,18 @@ import pickle
 from multiprocessing import Pool, cpu_count
 import numpy as np
 from tqdm import tqdm
-from rrtree import RRTree
-from rrtree import randomForest
+from rrtree import RRTree, randomForest
 from utils import compute_r_squared
 from sklearn.metrics import roc_auc_score
 import os
 import pandas as pd
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.inspection import permutation_importance
-import shap
+from baselines import standard_baselines, auc_vs_noise   # published baselines: standard MDI + MDI-oob
+try:
+    import shap                              # only used by old baseline funcs; optional
+except ImportError:
+    shap = None
 
 
 def _compute_mdi_oob_sklearn(forest, X, y):
@@ -88,20 +91,7 @@ def generate_simulation_data1(n, sigma):
     X8 = 0.8 * X7 + np.sqrt(1 - 0.8**2) * np.random.normal(0,1,size = n)
                                                                                 
     X = np.column_stack([X1, X2, X3, X4, X5, X6, X7])
-    y = 0.5 * X1 / np.std(X1) + 0.3 * X3 / np.std(X3) + 0.1 * X5 / np.std(X5) + np.random.normal(0,sigma, size = n)
-    # y = 0.5 * X1 / np.std(X1) + 0.3 * X5 / np.std(X5) + 0.1 * X7 / np.std(X7) + np.random.normal(0,sigma, size = n)
-    # y = X1 / np.std(X1) + np.random.normal(0, sigma, size=n) 
-    # y = X6 / np.std(X6) + np.random.normal(0, sigma, size=n)  
-    # y = X1 / np.std(X1) + X6 / np.std(X6) + X7 / np.std(X7) + np.random.normal(0, sigma, size=n) 
-    # y = X1 / np.std(X1) + 2* X6 / np.std(X6) + 2* X7 / np.std(X7) + np.random.normal(0, sigma, size=n)  
-    # #y = 0.5 * X1 * X5 / np.std(X1*X5) + 0.3 * X2*X3*X4 / np.std(X2*X3*X4) + np.random.normal(0,sigma,size=n)
-    #y = 0.5 * X1 * X5 / np.std(X1*X5) + 0.3 * X2 / np.std(X2) + np.random.normal(0,sigma,size=n)
-    # y = 0.5 * X1 / np.std(X1) + 0.3 * X3 / np.std(X3) + 0.1 * X5 / np.std(X5) + np.random.normal(0,sigma, size = n)
-    # y = 0.5 * X1 / np.std(X1) + 0.3 * X5 / np.std(X5) + 0.1 * X7 / np.std(X7) + np.random.normal(0,sigma, size = n)
-    # y = X1 / np.std(X1) + np.random.normal(0, sigma, size=n) 
-    # y = X6 / np.std(X6) + np.random.normal(0, sigma, size=n)  
-    # y = X1 / np.std(X1) + X6 / np.std(X6) + X7 / np.std(X7) + np.random.normal(0, sigma, size=n) 
-    # y = X1 / np.std(X1) + 2* X6 / np.std(X6) + 2* X7 / np.std(X7) + np.random.normal(0, sigma, size=n)                         
+    y = 0.1 * X1 / np.std(X1) + 0.3 * X3 / np.std(X3) + 0.5 * X5 / np.std(X5) + np.random.normal(0,sigma, size = n)                     
                                                                                 
     X_test = np.column_stack([                                                                                     
           np.random.binomial(1, 0.5, size=n),                                   
@@ -112,125 +102,19 @@ def generate_simulation_data1(n, sigma):
           np.random.normal(0,1,size = n),
           np.random.normal(0,1,size = n)                                     
       ])
-    y_test = 0.5 * X_test[:, 0] / np.std(X_test[:, 0]) + 0.3 * X_test[:, 2] / np.std(X_test[:, 2]) + 0.1 * X_test[:, 4] / np.std(X_test[:, 4]) + np.random.normal(0,sigma, size = n)                                                                        
+    y_test = 0.1 * X_test[:, 0] / np.std(X_test[:, 0]) + 0.3 * X_test[:, 2] / np.std(X_test[:, 2]) + 0.5 * X_test[:, 4] / np.std(X_test[:, 4]) + np.random.normal(0,sigma, size = n)                                                                        
                                                                                 
     return X, y, X_test, y_test
 
 
-# def generate_simulation_data5(n, sigma):
-#       p = 15
-#       X1 = np.random.binomial(1, 0.5, size = n)                                   
-#       X2 = np.random.randint(0, 4, size = n)                                                                                                         
-#       X = np.column_stack([X1,X2,[np.random.randint(0, 2**(i+1) * 10, size=n) for i in       
-#   range(p)]])                                                                    
-                                                                                                                                
-#       y = X[:, 0] / np.std(X[:, 0]) + X[:, 1] /np.std(X[:, 1])+ X[:, 2] / np.std(X[:, 2]) + np.random.normal(0, sigma, size=n)
-                                                                                
-#       X_test = np.column_stack([np.random.randint(0, 2*(i+1), size=n) for i in  
-#   range(p)])                                                                    
-#       y_test = X_test[:, 0]/ np.std(X[:, 0]) + X_test[:, 1]/ np.std(X[:, 1]) + X_test[:, 2]/np.std(X[:, 2]) + np.random.normal(0, sigma, size=n)                                            
-   
-#       return X, y, X_test, y_test
 
-# def generate_simulation_data6(n, sigma):
-#       p = 15                                                                                                         
-#       X = np.column_stack([np.random.randint(0, 20*(i+1), size=n) for i in       
-#   range(p)])                                                                    
-                                                                                                                                
-#       y = X[:, 12] / np.std(X[:, 12]) + X[:, 13] /np.std(X[:, 13])+ X[:, 14] / np.std(X[:, 14]) + np.random.normal(0, sigma, size=n)
-                                                                                
-#       X_test = np.column_stack([np.random.randint(0, 2*(i+1), size=n) for i in  
-#   range(p)])                                                                    
-#       y_test = X_test[:, 12]/ np.std(X[:, 12]) + X_test[:, 13]/ np.std(X[:, 13]) + X_test[:, 14]/np.std(X[:, 14]) + np.random.normal(0, sigma, size=n)                                            
-   
-#       return X, y, X_test, y_test
-
-
-def generate_simulation_data5(n, sigma):                             
-    X1 = np.random.binomial(1, 0.5, size = n)                                   
-    X2 = np.random.randint(0, 4, size = n)
-    X3 = np.random.randint(0, 10, size = n)                                     
-    X4 = np.random.randint(0, 20, size = n)
-    X5 = np.random.randint(0, 40, size = n)
-    X6 = np.random.normal(0,1, size = n)
-    X7 = np.random.normal(0,1,size = n)
-                                                                                
-    X = np.column_stack([X1, X2, X3, X4, X5, X6, X7])
-    y = X6 / np.std(X6) + np.random.normal(0, sigma, size=n)                               
-                                                                                
-    X_test = np.column_stack([                                                                                     
-          np.random.binomial(1, 0.5, size=n),                                   
-          np.random.randint(0, 4, size=n),                                      
-          np.random.randint(0, 10, size=n),                                     
-          np.random.randint(0, 20, size=n),
-          np.random.randint(0, 40, size = n),
-          np.random.normal(0,1,size = n),
-          np.random.normal(0,1,size = n)                                     
-      ])                                                                        
-    y_test = X_test[:, 5] / np.std(X_test[:, 5]) + np.random.normal(0, sigma, size=n)
-                                                                                
-    return X, y, X_test, y_test
-
-def generate_simulation_data4(n, sigma):                             
-    X1 = np.random.binomial(1, 0.5, size = n)                                   
-    X2 = np.random.randint(0, 4, size = n)
-    X3 = np.random.randint(0, 10, size = n)                                     
-    X4 = np.random.randint(0, 20, size = n)
-    X5 = np.random.randint(0, 40, size = n)
-    X6 = np.random.normal(0,1, size = n)
-    X7 = np.random.normal(0,1,size = n)
-                                                                                
-    X = np.column_stack([X1, X2, X3, X4, X5, X6, X7])
-    y = X6 / np.std(X6) + np.random.normal(0, sigma, size=n)                               
-                                                                                
-    X_test = np.column_stack([                                                                                     
-          np.random.binomial(1, 0.5, size=n),                                   
-          np.random.randint(0, 4, size=n),                                      
-          np.random.randint(0, 10, size=n),                                     
-          np.random.randint(0, 20, size=n),
-          np.random.randint(0, 40, size = n),
-          np.random.normal(0,1,size = n),
-          np.random.normal(0,1,size = n)                                     
-      ])                                                                        
-    y_test = X_test[:, 5] / np.std(X_test[:, 5]) + np.random.normal(0, sigma, size=n)
-                                                                                
-    return X, y, X_test, y_test
-
-
-def generate_simulation_data3(n, sigma):                             
-    X1 = np.random.binomial(1, 0.5, size = n)                                   
-    X2 = np.random.randint(0, 4, size = n)
-    X3 = np.random.randint(0, 10, size = n)                                     
-    X4 = np.random.randint(0, 20, size = n)
-    X5 = np.random.randint(0, 40, size = n)
-    X6 = np.random.normal(0,1, size = n)
-    X7 = np.random.normal(0,1,size = n)
-                                                                                
-    X = np.column_stack([X1, X2, X3, X4, X5, X6, X7])
-    y = X1 / np.std(X1) + np.random.normal(0, sigma, size=n) 
-    # y = X6 / np.std(X6) + np.random.normal(0, sigma, size=n)  
-    # y = X1 / np.std(X1) + X6 / np.std(X6) + X7 / np.std(X7) + np.random.normal(0, sigma, size=n)                                  
-                                                                                
-    X_test = np.column_stack([                                                                                      
-        np.random.binomial(1, 0.5, size=n),                                   
-        np.random.randint(0, 4, size=n),                                      
-        np.random.randint(0, 10, size=n),                                     
-        np.random.randint(0, 20, size=n), 
-        np.random.randint(0, 40, size = n),
-        np.random.normal(0, 1, size=n), 
-        np.random.normal(0, 1, size=n)                                      
-    ])                                                                        
-    y_test = X_test[:, 1] + np.random.normal(0, sigma, size=n)
-                                                                                
-    return X, y, X_test, y_test
-
-
-def _compute_auc(relevant_columns, p, results):
+def _compute_auc(relevant_columns, p, results,
+                 names=("mdi", "corrected_mdi", "corrected_mdi_bhq", "corrected_mdi_bhq_oob")):
 
     true_labels = np.array([1 if i in relevant_columns else 0 for i in range(p)])
 
     aucs = {}
-    for name, df in zip(["mdi", "corrected_mdi", "corrected_mdi_bhq", "corrected_mdi_bhq_oob"], results[:4]):
+    for name, df in zip(names, results[:len(names)]):
 
         df_sorted = df.copy()
         df_sorted["FeatureIdx"] = df_sorted["Feature"].str.extract(r"(\d+)").astype(int)
@@ -240,33 +124,157 @@ def _compute_auc(relevant_columns, p, results):
     return aucs
 
 
-def generate_simulation_data2(n, p, noise_multiplier):
-
-    # Training set
-    X = np.random.randint(0, np.arange(3,p+3), size = (n, p))
-    relevant_columns = np.random.choice(np.arange(0,10), 5, replace = False)
-    noise = np.random.normal(loc = 0, scale = np.sqrt(noise_multiplier * np.var(0.2 * np.sum(X[:,relevant_columns] / (relevant_columns + 1), axis = 1))), size = (n))
-    y = 0.2 * np.sum(X[:,relevant_columns] / (relevant_columns + 1), axis = 1) + noise
-
-    # Test set
-    X_test = np.random.randint(0, np.arange(3,p+3), size = (n, p))
-    noise = np.random.normal(loc = 0, scale = np.sqrt(noise_multiplier * np.var(0.2 * np.sum(X_test[:,relevant_columns] / (relevant_columns + 1), axis = 1))), size = (n))
-    y_test = 0.2 * np.sum(X_test[:,relevant_columns] / (relevant_columns + 1), axis = 1) + noise
-
-    return X, y, X_test, y_test #, relevant_columns
 
 
-# def generate_simulation_data1(a, b, n, p, sigma):
-#     X = np.random.normal(loc=0, scale=1, size=(n, p))
-#     mu = b * ((X[:,0] <= 0) * (1 + a * (X[:,1] > 0) + (X[:,2] * X[:,1] > 0)))
-#     noise = np.random.normal(loc=0, scale=sigma, size=n)
-#     y = mu + noise
-#     X_test = np.random.normal(loc=0, scale=1, size=(n, p))
-#     mu = b * ((X_test[:,0] <= 0) * (1 + a * (X_test[:,1] > 0) + (X_test[:,2] * X_test[:,1] > 0)))
-#     noise = np.random.normal(loc=0, scale=sigma, size=n)
-#     y_test = mu + noise
+def _importance_vec_to_df(vec):
+    """Sort a length-p importance vector into a Feature/Importance DataFrame,
+    matching the RRT forest's importance-CSV format (as in _samplesize_single_forest)."""
+    feature_names = [f"feature_{i+1}" for i in range(len(vec))]
+    order = sorted(enumerate(vec), key=lambda x: x[1], reverse=True)
+    return pd.DataFrame({
+        "Feature": [feature_names[i] for i, _ in order],
+        "Importance": [score for _, score in order],
+    })
 
-#     return X, y, X_test, y_test
+
+def _sanity_single_forest(arg):
+    """One rep at one sample size. Follows _samplesize_single_forest: fit the RRT
+    forest and a standard sklearn forest, then dump sorted importance CSVs per
+    method (corrected_mdi, corrected_mdi_oob, standard_mdi, mdi_oob) keyed by the
+    sample size and the SLURM array task id."""
+    (X, y, X_test, y_test, n_estimators, max_features, min_samples_split,
+     min_proportion, min_bucket, tau, max_depth, subsamp) = arg
+
+    job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
+    ss = X.shape[0]
+
+    # --- RRT filtered methods (on the randomized trees) ---
+    forest = randomForest(
+        n_estimators=n_estimators,
+        max_features=max_features,
+        min_samples_split=min_samples_split,
+        max_depth=max_depth,
+        min_bucket=min_bucket,
+        min_proportion=min_proportion,
+        tau=tau,
+        subsamp=subsamp,
+    )
+    forest.fit(X, y)
+    forest.corrected_mdi.to_csv(f"corrected_mdi_samplesize_{ss}_rep_{job_id}.csv", index=False)
+    forest.corrected_mdi_oob.to_csv(f"corrected_mdi_oob_samplesize_{ss}_rep_{job_id}.csv", index=False)
+
+    # --- published baselines (standard sklearn forest, same leaf size) ---
+    base = standard_baselines(
+        X, y,
+        n_estimators=n_estimators,
+        max_features=max_features,
+        min_samples_leaf=min_bucket,
+        max_depth=None if max_depth == float("inf") else max_depth,
+    )
+    _importance_vec_to_df(base["standard_mdi"]).to_csv(
+        f"standard_mdi_samplesize_{ss}_rep_{job_id}.csv", index=False)
+    _importance_vec_to_df(base["mdi_oob"]).to_csv(
+        f"mdi_oob_samplesize_{ss}_rep_{job_id}.csv", index=False)
+
+
+
+
+def generate_simulation_data2(n, p, sigma, n_signal=5):
+    # feature i takes integer values uniform on {0, ..., i+1}: cardinality i+2
+    X = np.column_stack([np.random.randint(0, i + 2, size=n) for i in range(p)])
+    relevant_columns = list(range(n_signal))   # signal in the low-cardinality features
+    signal = sum(X[:, j] / np.std(X[:, j]) for j in relevant_columns)
+    y = signal + np.random.normal(0, sigma, size=n)
+
+    X_test = np.column_stack([np.random.randint(0, i + 2, size=n) for i in range(p)])
+    signal_test = sum(X_test[:, j] / np.std(X_test[:, j]) for j in relevant_columns)
+    y_test = signal_test + np.random.normal(0, sigma, size=n)
+
+    return X, y, X_test, y_test, relevant_columns
+
+
+def generate_simulation_data_strobl(n, sigma, rho=0.9):
+    """Strobl et al. (2008) correlated signal/noise design.
+
+    12 Gaussian predictors with unit variance. The first 4 are block-correlated at
+    `rho` (Sigma_{jj'} = rho for j != j' <= 3); the remaining 8 are independent.
+    Coefficients [5, 5, 2, 0, -5, -5, -2, 0, 0, 0, 0, 0] => signal at indices
+    [0, 1, 2, 4, 5, 6]. The crux is index 3 (Strobl's X4): a NOISE variable
+    (beta = 0) correlated at `rho` with the strong signals X1, X2, X3. A biased
+    importance measure inflates X4; a good one keeps it down with the independent
+    noise (indices 7..11). Coefficients are kept raw (unit-variance predictors), so
+    they ARE the per-feature signal strengths -- no per-column normalization, unlike
+    the cardinality DGPs above. Difficulty is tuned through `sigma` (Strobl's own
+    noise sd is sqrt(0.5), which gives near-perfect R^2; pass a larger sigma for a
+    harder, more discriminating setting).
+    """
+    p = 12
+    beta = np.array([5, 5, 2, 0, -5, -5, -2, 0, 0, 0, 0, 0], dtype=float)
+    relevant_columns = [j for j in range(p) if beta[j] != 0]   # [0, 1, 2, 4, 5, 6]
+
+    # Block correlation: first 4 correlated at rho, rest independent; unit variance.
+    Sigma = np.eye(p)
+    for i in range(4):
+        for j in range(4):
+            if i != j:
+                Sigma[i, j] = rho
+
+    mean = np.zeros(p)
+    X = np.random.multivariate_normal(mean, Sigma, size=n)
+    y = X @ beta + np.random.normal(0, sigma, size=n)
+
+    X_test = np.random.multivariate_normal(mean, Sigma, size=n)
+    y_test = X_test @ beta + np.random.normal(0, sigma, size=n)
+
+    return X, y, X_test, y_test, relevant_columns
+
+
+def _auc_single_forest(arg):
+    """One rep at one min-leaf size. Fits the RRT forest and a standard sklearn
+    forest, computes AUC (relevant vs noise) for all four methods, and dumps one
+    AUC file per rep keyed by the leaf size: auc_minbucket_{mb}_rep_{id}.csv with
+    columns (method, auc)."""
+    (X, y, X_test, y_test, relevant_columns, n_estimators, max_features,
+     min_samples_split, min_proportion, min_bucket, tau, max_depth, subsamp) = arg
+
+    p = X.shape[1]
+    job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
+
+    # --- RRT filtered methods (on the randomized trees) ---
+    forest = randomForest(
+        n_estimators=n_estimators,
+        max_features=max_features,
+        min_samples_split=min_samples_split,
+        max_depth=max_depth,
+        min_bucket=min_bucket,
+        min_proportion=min_proportion,
+        tau=tau,
+        subsamp=subsamp,
+    )
+    forest.fit(X, y)
+
+    # --- published baselines (standard sklearn forest, same leaf size) ---
+    base = standard_baselines(
+        X, y,
+        n_estimators=n_estimators,
+        max_features=max_features,
+        min_samples_leaf=min_bucket,
+        max_depth=None if max_depth == float("inf") else max_depth,
+    )
+
+    # --- AUC (relevant vs noise) for all four methods ---
+    rrt_auc = _compute_auc(relevant_columns, p,
+                           (forest.corrected_mdi, forest.corrected_mdi_oob),
+                           names=("corrected_mdi", "corrected_mdi_oob"))
+    auc = {
+        "standard_mdi":      auc_vs_noise(base["standard_mdi"], set(relevant_columns), p),
+        "mdi_oob":           auc_vs_noise(base["mdi_oob"], set(relevant_columns), p),
+        "corrected_mdi":     rrt_auc["corrected_mdi"],
+        "corrected_mdi_oob": rrt_auc["corrected_mdi_oob"],
+    }
+    pd.DataFrame({"method": list(auc.keys()), "auc": list(auc.values())}).to_csv(
+        f"auc_minbucket_{min_bucket}_rep_{job_id}.csv", index=False)
+
 
 ## _tau_single_tree_mse for full dataset
 def _tau_single_tree_mse(arg):
@@ -325,8 +333,9 @@ def _tau_single_forest_mse(arg):
         max_depth=max_depth,
         min_bucket=min_bucket,
         min_proportion=min_proportion,
-        tau=tau, 
-        subsamp=subsample
+        tau=tau,
+        subsamp=subsample,
+        compute_pvals=False        # MSE only -> skip the expensive p-value pass + MDI
     )
 
     forest.fit(X, y)
@@ -368,27 +377,6 @@ def _tau_single_forest_mse(arg):
 #       job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
 #       pd.DataFrame({"mse": [mse], "tau": [tau]}).to_csv(f"forest_mse_tau_{tau}_rep_{job_id}.csv", index=False)
 
-def _tau_single_forest(arg):
-
-    X, y, X_test, y_test, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth = arg
-
-    # Fit model
-    forest = randomForest(
-        n_estimators = n_estimators,
-        max_features = max_features,
-        min_samples_split = min_samples_split,
-        max_depth = max_depth,
-        min_bucket=min_bucket,
-        min_proportion=min_proportion,
-        tau = tau
-    )
-    
-    forest.fit(X, y)
-    r_squared = compute_r_squared(forest, X_test, y_test)
-
-    job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
-    
-    pd.DataFrame({"r_squared": [r_squared], "tau":[tau]}).to_csv(f"forest_r_squared_tau_{tau}_rep_{job_id}.csv", index = False)
 
     
 
@@ -496,47 +484,7 @@ def _alt_single_forest(arg):
     
 
 
-def _oob_single_forest(arg):
-    
-    # n, p, sigma, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth = arg
-    # a = 1
-    # b = 2
-    # X = np.random.normal(loc=0, scale=1, size=(n, p))
-    # mu = b * ((X[:,0] <= 0) * (1 + a * (X[:,1] > 0) + (X[:,2] * X[:,1] > 0)))
-    # noise = np.random.normal(loc=0, scale=sigma, size=n)
-    # y = mu + noise
 
-    X, y, X_test, y_test, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth = arg
-
-    # Fit model
-    forest = randomForest(
-        n_estimators = n_estimators,
-        max_features = max_features,
-        min_samples_split = min_samples_split,
-        max_depth = max_depth,
-        min_bucket=min_bucket,
-        min_proportion=min_proportion,
-        tau = tau
-    )
-    
-    forest.fit(X, y)
-
-    # X_test = np.random.normal(loc=0, scale=1, size=(n, p))
-    # mu = b * ((X_test[:,0] <= 0) * (1 + a * (X_test[:,1] > 0) + (X_test[:,2] * X_test[:,1] > 0)))
-    # noise = np.random.normal(loc=0, scale=sigma, size=n)
-    # y_test = mu + noise
-
-    # r_squared = compute_r_squared(forest, X_test, y_test)
-
-    # simulation_results = forest.mdi, forest.corrected_mdi, forest.oob_score, r_squared
-
-    simulation_results = forest.oob_score
-
-    # return simulation_results
-    
-    filename = f"forest_under_alt_tau_{tau}.pkl"
-    with open(filename, "wb") as f:
-        pickle.dump(simulation_results, f)
 
 def _minbucket_single_forest(arg):
 
@@ -708,8 +656,10 @@ def _samplesize_single_forest2(arg):
     })
     mdi_oob_df.to_csv(f"mdi_oob_samplesize_{X.shape[0]}_rep_{job_id}.csv", index=False)
 
-# This is for aggregating all p-values to check validity under null
 
+
+###################################################################################################
+# This is for aggregating all p-values to check validity under null
 def _single_tree_pvals(arg):
     
     X,y, _,_, _, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth = arg
@@ -725,6 +675,7 @@ def _single_tree_pvals(arg):
     
     
     tree.fit(X, y)
+    tree.assign_membership()
     tree.compute_p_values()
 
     simulation_results = tree.inter_p_values
@@ -800,30 +751,6 @@ def _null_single_forest(arg):
     with open(filename, "wb") as f:
         pickle.dump(simulation_results, f)
 
-def _model_forest(n, p, sigma, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth,
-                  n_sims, n_jobs = None):
-    # Use all cores available. May want to modify this when using Greak Lakes Cluster.
-    if n_jobs is None:
-        n_jobs = cpu_count()  
-    
-    # Assigning rguments for each simulation
-    args_list = [(n, p, sigma, n_estimators, max_features, min_samples_split, min_bucket, min_proportion, tau, max_depth) 
-                    for _ in range(n_sims)]
-    
-    # Running the simulations
-    with Pool(processes=n_jobs) as pool:
-        simulation_results = list(tqdm(
-            pool.imap(_run_single_simulation, args_list),
-            total=n_sims
-        ))
-
-    # Filter out any simulation_results that may have returned None
-    simulation_results = [r for r in simulation_results if r is not None]
-
-    # Saving the simulation results as pickle files to feed into plot functions
-    filename = f"forests_under_null_tau_{tau}.pkl"
-    with open(filename, "wb") as f:
-        pickle.dump(simulation_results, f)
     
 
     
@@ -845,81 +772,13 @@ def _run_single_simulation(arg):
     )
     
     model.fit(X, y)
+    model.assign_membership()
     model.compute_p_values()
 
     if model.root is not None:
         return model.features, model.inter_p_values, model.root
     else:
         return None
-
-
-# # Could add in max_depth if I want to limit that in my RRTree object
-# def _model_tree(n, p, sigma, n_sims, tau, min_bucket, min_proportion, max_depth, n_jobs=None):
-
-#     X = np.random.normal(0, 1, size=(n, p))
-    
-#     # Use all cores available. May want to modify this when using Greak Lakes Cluster.
-#     if n_jobs is None:
-#         n_jobs = cpu_count()  
-    
-#     # Assigning rguments for each simulation
-#     args_list = [(X, sigma, min_bucket, min_proportion, tau, max_depth) 
-#                     for _ in range(n_sims)]
-    
-#     # Running the simulations
-#     with Pool(processes=n_jobs) as pool:
-#         simulation_results = list(tqdm(
-#             pool.imap(_run_single_simulation, args_list),
-#             total=n_sims
-#         ))
-
-#     # Filter out any simulation_results that may have returned None
-#     simulation_results = [r for r in simulation_results if r is not None]
-
-#     # Saving the simulation results as pickle files to feed into plot functions
-#     filename = f"results_tau_{tau}_sigma_{sigma}2.pkl"
-#     with open(filename, "wb") as f:
-#         pickle.dump(simulation_results, f)
-
-# # Same logic as _run_single_simulation function
-# def _grow_single_tree(arg):
-#     X, y, tau, min_bucket, min_proportion, max_depth = arg
-    
-#     model = RRTree(tau=tau, min_proportion=min_proportion,
-#                    min_bucket=min_bucket, max_depth=max_depth)
-#     model.fit(X, y)
-#     model.compute_p_values()
-    
-#     if not model.quad_p_values:
-#         return None
-    
-#     return model.features, model.quad_p_values
-
-
-# def _model_forest(n, p, sigma, tau, min_bucket, min_proportion, max_depth, B=500, n_jobs=None):
-
-#     if n_jobs is None:
-#         n_jobs = cpu_count()
-
-#     X = np.random.normal(loc=0, scale=1, size=(n, p))
-#     y = np.random.normal(loc=0, scale=sigma, size=n)
-
-#     args_list = [(X, y, tau, min_bucket, min_proportion, max_depth) for _ in range(B)]
-
-#     # Parallelization. Otherwise too slow.
-#     with Pool(processes=n_jobs) as pool:
-#         tree_results = list(tqdm(pool.imap(_grow_single_tree, args_list), total=B))
-
-#     # Make into flat list and save them into pickle file
-#     tree_results = [r for r in tree_results if r is not None]
-
-#     all_features = [feat for r in tree_results for feat in r[0]]
-#     all_p_values = [pval for r in tree_results for pval in r[1]]
-
-#     filename = f"results_tau_{tau}_sigma_{sigma}_B={B}.pkl"
-#     with open(filename, "wb") as f:
-#         pickle.dump([(all_features, all_p_values)], f)
-
 
 
 
@@ -975,17 +834,7 @@ if __name__ == '__main__':
     # max_features = 1/3
     # min_samples_split = 2
     # tau_levels = [0.1,0.5,0.8,1.0,2.0, 10]
-    n = 500
-    p = 20 
-    max_features = 1/3
-    min_samples_split = 2
-    min_proportion = 0.2
-    max_depth = float('inf')
-    n_estimators = 100
-    min_bucket = 2
-    min_bucket_levels = [2, 5, 10, 20, 30, 40, 50]
-    sample_size_levels = [50,100,200,500]
-    tau_levels = [0.01, 0.1, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0]
+    
 
     # noise_multipliers = [4,100]
     # for multiplier in noise_multipliers:
@@ -999,23 +848,119 @@ if __name__ == '__main__':
 
     
     
+
     
+
+   
+    job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
+    np.random.seed(0 if job_id == "local" else int(job_id))
+
     max_features = 1/3
     min_samples_split = 2
     min_proportion = 0.2
     max_depth = float('inf')
     n_estimators = 100
     min_bucket = 2
-    min_bucket_levels = [2, 5, 10, 20, 30, 40, 50]
-    sample_size_levels = [50,100,200,500]
+    
 
-    tau_levels = [0.0, 0.0000000000000000000001, 0.00000000000001, 0.00000001, 0.000001, 0.00001, 0.0001, 0.001, 0.01, 0.1, 1.0, 2.0, 3.0, 4.0, 8.0, 16.0, 32.0, 64.0,128.0]
-    #(null data) Simulation_Results9
-    sim_data0 = generate_simulation_data1(n = 200, sigma = 1)   
+    tau_n       = 200          # fixed sample size for tau selection
+    tau_sigma   = 1
+    tau_subsamp = 0.7
+    tau_levels  = [0.0, 1e-22, 1e-14, 1e-8, 1e-6, 1e-5, 1e-4, 1e-3, 0.01, 0.1,
+                   1.0, 2.0, 3.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0]
+
+    # Same X, y across all tau (only tau varies); fresh data per rep via the seed.
+    tau_data = generate_simulation_data1(n=tau_n, sigma=tau_sigma)
     for tau in tau_levels:
-        arg = (*sim_data0, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth)
-    #    _tau_single_tree_mse(arg)
+        arg = (*tau_data, n_estimators, max_features, min_samples_split,
+               min_proportion, min_bucket, tau, max_depth, tau_subsamp)
         _tau_single_forest_mse(arg)
+
+    
+    # job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
+    # np.random.seed(0 if job_id == "local" else int(job_id))
+    # tau_levels = [0.0, 1e-22, 1e-14, 1e-8, 1e-6, 1e-5, 1e-4, 1e-3, 0.01, 0.1,
+    #               1.0, 2.0, 3.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0]
+    # s2_tau_n          = 1000
+    # s2_tau_p          = 50
+    # s2_tau_sigma      = 4.0           # match the Stage 2 noise level
+    # s2_tau_mtry       = 10 / s2_tau_p
+    # s2_tau_min_bucket = 5            # fixed leaf size for tau selection
+    # s2_tau_subsamp    = 0.7
+    # X2t, y2t, X2tt, y2tt, _ = generate_simulation_data2(s2_tau_n, s2_tau_p, s2_tau_sigma)
+    # for tau in tau_levels:
+    #     arg = (X2t, y2t, X2tt, y2tt, n_estimators, s2_tau_mtry, min_samples_split,
+    #            min_proportion, s2_tau_min_bucket, tau, max_depth, s2_tau_subsamp)
+    #     _tau_single_forest_mse(arg)
+
+    
+    # np.random.seed(0 if job_id == "local" else int(job_id))
+    # tau_levels = [0.0, 1e-22, 1e-14, 1e-8, 1e-6, 1e-5, 1e-4, 1e-3, 0.01, 0.1,
+    #               1.0, 2.0, 3.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0]
+    # s3_tau_n       = 200
+    # s3_tau_sigma   = 4.0          # match the Stage 3 noise level
+    # s3_tau_subsamp = 0.7
+    # X3t, y3t, X3tt, y3tt, _ = generate_simulation_data_strobl(s3_tau_n, s3_tau_sigma)
+    # for tau in tau_levels:
+    #     arg = (X3t, y3t, X3tt, y3tt, n_estimators, max_features, min_samples_split,
+    #            min_proportion, min_bucket, tau, max_depth, s3_tau_subsamp)
+    #     _tau_single_forest_mse(arg)
+
+    
+    # job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
+    # np.random.seed(0 if job_id == "local" else int(job_id))
+    #
+    # sample_size_levels = [50, 100, 200, 500]
+    # sanity_sigma   = 1
+    # sanity_tau     = 1.0          # <-- set to the tau chosen from the MSE boxplot
+    # sanity_subsamp = 0.7
+    #
+    # # ---- data0: null ----
+    # for ss in sample_size_levels:
+    #     data0 = generate_simulation_data0(n=ss, sigma=sanity_sigma)
+    #     arg = (*data0, n_estimators, max_features, min_samples_split,
+    #            min_proportion, min_bucket, sanity_tau, max_depth, sanity_subsamp)
+    #     _sanity_single_forest(arg)
+    #
+    # # ---- data1: signal at X1, X3, X5 -> indices 0, 2, 4 (run separately) ----
+    # for ss in sample_size_levels:
+    #     data1 = generate_simulation_data1(n=ss, sigma=sanity_sigma)
+    #     arg = (*data1, n_estimators, max_features, min_samples_split,
+    #            min_proportion, min_bucket, sanity_tau, max_depth, sanity_subsamp)
+    #     _sanity_single_forest(arg)
+
+    
+    # job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
+    # np.random.seed(0 if job_id == "local" else int(job_id))
+    #
+    # s2_n       = 1000
+    # s2_p       = 50
+    # s2_sigma   = 4.0          # ~R^2 0.25; tune so mdi_oob lands ~0.75-0.9, not 1.0
+    # s2_tau     = 1.0          # <-- set to tau chosen for THIS setting
+    # s2_subsamp = 0.7
+    # s2_mtry    = 10 / s2_p    # paper uses mtry = 10 out of 50
+    # s2_min_bucket_levels = [1, 5, 10, 50, 100]
+    #
+    # X2, y2, X2_test, y2_test, relevant2 = generate_simulation_data2(s2_n, s2_p, s2_sigma)
+    # for mb in s2_min_bucket_levels:
+    #     arg = (X2, y2, X2_test, y2_test, relevant2, n_estimators, s2_mtry,
+    #            min_samples_split, min_proportion, mb, s2_tau, max_depth, s2_subsamp)
+    #     _auc_single_forest(arg)
+
+   
+    # job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
+    # np.random.seed(0 if job_id == "local" else int(job_id))
+    #
+    # s3_sample_size_levels = [50, 100, 200, 500]
+    # s3_sigma   = 4.0          # > Strobl's sqrt(0.5); keeps mdi_oob below 1.0 so methods discriminate
+    # s3_tau     = 1.0          # <-- set to tau chosen for THIS setting
+    # s3_subsamp = 0.7
+    #
+    # for ss in s3_sample_size_levels:
+    #     data3 = generate_simulation_data_strobl(n=ss, sigma=s3_sigma)
+    #     arg = (*data3[:4], n_estimators, max_features, min_samples_split,
+    #            min_proportion, min_bucket, s3_tau, max_depth, s3_subsamp)
+    #     _sanity_single_forest(arg)
 
     # sim_data0 = generate_simulation_data0(n = 200, sigma = 1)
     # tau = 6

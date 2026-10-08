@@ -6,6 +6,34 @@ import pickle
 import glob
 import pandas as pd 
 
+def print_mse_boxplot(filename):
+    """Forest MSE per tau (seaborn), for tau selection. One box per tau across
+    reps; the dashed line marks the deterministic (smallest-tau) baseline median.
+    Pick the LARGEST tau whose box still sits at / near the line -- the most
+    randomization that doesn't degrade MSE."""
+    df = pd.read_csv(filename).sort_values("tau")
+
+    # deterministic baseline (tau=0 if present, else smallest tau) -- numeric
+    base_tau = 0.0 if (df["tau"] == 0.0).any() else df["tau"].min()
+    med = df.loc[df["tau"] == base_tau, "mse"].median()
+
+    # clean ordered categorical tau labels
+    labels = [f"{t:g}" for t in df["tau"].unique()]
+    df = df.assign(tau=df["tau"].map(lambda t: f"{t:g}"))
+
+    plt.figure(figsize=(9, 5))
+    ax = sns.boxplot(x="tau", y="mse", data=df, order=labels,
+                     color="#9DB7D6", linewidth=1.1, fliersize=2)
+    ax.axhline(med, color="#C44E52", ls="--", lw=1.3,
+               label=fr"$\tau = {base_tau:g}$ baseline")
+    ax.legend(frameon=False, fontsize=10)
+    ax.set_xlabel(r"$\tau$")
+    ax.set_ylabel("Test MSE")
+    plt.xticks(rotation=30)
+    sns.despine()
+    plt.tight_layout()
+    plt.show()
+
 def print_pertau_boxplot(filename):
     df = pd.read_csv(filename)
     sns.boxplot(x = "tau", y = "r_squared", data = df)
@@ -48,36 +76,35 @@ def print_importance(filename, method, tau, nm):
         print(group_display.to_string(index=False))                                                                                                                                                         
         print()
 
-def plot_mdi_table(filename, tau_levels, noise_multipliers):
+def plot_mdi_table(filename, tau, noise_multipliers):
     for multiplier in noise_multipliers:
-        rows = []
-        for tau in tau_levels:
-            df = pd.read_csv(filename.format(tau = tau, multiplier = multiplier))
-            stats = df.groupby("method")["auc"].agg(
-                mean="mean",
-                se=lambda x: x.std() / np.sqrt(len(x))
-            ).reset_index()
-            stats["tau"] = tau
-            rows.append(stats)
+        df = pd.read_csv(filename.format(tau=tau, multiplier=multiplier))
+        stats = df.groupby("method")["auc"].agg(
+            mean="mean",
+            se=lambda x: x.std() / np.sqrt(len(x))
+        ).reset_index()
+        stats["mean_se"] = stats.apply(lambda r: f"{r['mean']:.3f} ± {r['se']:.3f}", axis=1)
 
-        long_df = pd.concat(rows, ignore_index=True)
-        long_df["mean_se"] = long_df.apply(lambda r: f"{r['mean']:.3f} ± {r['se']:.3f}", axis=1)
-
-        table = long_df.pivot_table(index="method", columns="tau", values="mean_se", aggfunc="first")
-        keep = ["mdi", "corrected_mdi", "corrected_mdi_bhq"]                                    
-        table = table.loc[keep] 
+        keep = ["mdi", "corrected_mdi", "corrected_mdi_bhq", "corrected_mdi_bhq_oob"]
+        stats = stats[stats["method"].isin(keep)].set_index("method").loc[keep, ["mean_se"]]
         print(f"\nNoise multiplier = {multiplier}")
-        display(table)
+        display(stats)
 
 
 def plot_minbucket_importance_aggregated(results_dir, min_bucket_levels, p):
 
     feature_names = [f"X{i+1}" for i in range(p)]
-    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+    fig = plt.figure(figsize=(14, 10))
+    gs = fig.add_gridspec(2, 4, hspace=0.4)
+    axes = [
+          fig.add_subplot(gs[1, 0:2]),   # bottom left
+          fig.add_subplot(gs[1, 2:4]),
+          fig.add_subplot(gs[0, 1:3]),    # bottom right
+     ]
 
     for ax, prefix, ylabel in zip(axes,
-                                   ["corrected_mdi_bhq", "naive_mdi"],
-                                   ["Corrected MDI (BHQ)", "MDI"]):
+                                   ["corrected_mdi","corrected_mdi_bhq", "naive_mdi"],
+                                   ["Corrected MDI", "Corrected MDI (BHQ)", "MDI"]):
         mean_matrix = np.zeros((p, len(min_bucket_levels)))
         se_matrix = np.zeros((p, len(min_bucket_levels)))
 
@@ -101,42 +128,358 @@ def plot_minbucket_importance_aggregated(results_dir, min_bucket_levels, p):
         ax.legend(fontsize=8)
         ax.grid(False)
 
-    plt.tight_layout()
     plt.show()
 
 def plot_samplesize_importance_aggregated(results_dir, sample_size_levels, p):
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
 
     feature_names = [f"X{i+1}" for i in range(p)]
-    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+    colors = [
+        "#4C72B0", "#DD8452", "#55A868", "#C44E52", "#8172B3",
+        "#937860", "#DA8BC3", "#8C8C8C", "#CCB974", "#64B5CD"
+    ]
 
-    for ax, prefix, ylabel in zip(axes,
-                                   ["corrected_mdi_bhq", "naive_mdi"],
-                                   ["Corrected MDI (BHQ)", "MDI"]):
+    panels = [
+        ("naive_mdi",        "MDI",                 1, 1),
+        ("corrected_mdi",    "Corrected MDI",        1, 2),
+        ("corrected_mdi_bhq","Corrected MDI (BHQ)",  1, 3),
+    ]
+
+    fig = make_subplots(
+        rows=1, cols=3,
+        subplot_titles=[p[1] for p in panels],
+        horizontal_spacing=0.08,
+    )
+
+    for prefix, ylabel, row, col in panels:
         mean_matrix = np.zeros((p, len(sample_size_levels)))
-        se_matrix = np.zeros((p, len(sample_size_levels)))
+        se_matrix   = np.zeros((p, len(sample_size_levels)))
 
         for j, mb in enumerate(sample_size_levels):
             df = pd.read_csv(f"{results_dir}/{prefix}_samplesize_{mb}_combined.csv")
             df["FeatureIdx"] = df["Feature"].str.extract(r"(\d+)").astype(int) - 1
             stats = df.groupby("FeatureIdx")["Importance"].agg(["mean", "sem"]).sort_index()
             mean_matrix[:, j] = stats["mean"].values
-            se_matrix[:, j] = stats["sem"].values
+            se_matrix[:, j]   = stats["sem"].values
 
         for i in range(p):
-            ax.plot(sample_size_levels, mean_matrix[i], marker="o", label=feature_names[i])
+            color = colors[i % len(colors)]
+            show_legend = (row == 1 and col == 1)   # one legend entry per feature
+
+            # Shaded SE band
+            fig.add_trace(go.Scatter(
+                x=list(sample_size_levels) + list(sample_size_levels)[::-1],
+                y=list(mean_matrix[i] + se_matrix[i]) + list(mean_matrix[i] - se_matrix[i])[::-1],
+                fill="toself",
+                fillcolor=color,
+                opacity=0.15,
+                line=dict(width=0),
+                showlegend=False,
+                hoverinfo="skip",
+            ), row=row, col=col)
+
+            # Mean line
+            fig.add_trace(go.Scatter(
+                x=sample_size_levels,
+                y=mean_matrix[i],
+                mode="lines+markers",
+                name=feature_names[i],
+                line=dict(color=color, width=2),
+                marker=dict(size=6),
+                legendgroup=feature_names[i],
+                showlegend=show_legend,
+            ), row=row, col=col)
+
+    fig.update_layout(
+        height=450,
+        width=1400,
+        template="plotly_white",
+        font=dict(family="Arial", size=13),
+        legend=dict(title="Feature", orientation="v", x=1.02, y=1),
+        margin=dict(l=50, r=120, t=60, b=50),
+    )
+    fig.update_xaxes(title_text="Sample size")
+    fig.update_yaxes(rangemode="tozero", matches="y")
+    fig.show()
+
+
+def plot_samplesize_importance_aggregated_new(results_dir, sample_size_levels, p, yrange=None, relevant=None, normalize=False):
+    """4-method version (new pipeline), matplotlib 2x2 grid: MDI, MDI-oob,
+    Corrected MDI, Corrected MDI-oob. Reads
+    {results_dir}/{prefix}_samplesize_{ss}_combined.csv produced by new_aggregate.py.
+    Each panel: one line+marker per feature (mean +/- SE shaded band) vs sample size.
+    A single shared legend is placed OUTSIDE the panels (right). yrange=(low, high)
+    pins all panels to a common y-axis (e.g. (-0.2, 1) so flat null importances read
+    flat); None autoscales each panel."""
+    feature_names = [f"X{i+1}" for i in range(p)]
+    panels = [
+        ("standard_mdi",      "MDI"),
+        ("mdi_oob",           "MDI-oob"),
+        ("corrected_mdi",     "Corrected MDI"),
+        ("corrected_mdi_oob", "Corrected MDI-oob"),
+    ]
+
+    fig, axes = plt.subplots(2, 2, figsize=(13, 9))
+    axes = axes.ravel()
+
+    for ax, (prefix, title) in zip(axes, panels):
+        mean_matrix = np.zeros((p, len(sample_size_levels)))
+        se_matrix   = np.zeros((p, len(sample_size_levels)))
+
+        for j, ss in enumerate(sample_size_levels):
+            df = pd.read_csv(f"{results_dir}/{prefix}_samplesize_{ss}_combined.csv")
+            df["FeatureIdx"] = df["Feature"].str.extract(r"(\d+)").astype(int) - 1
+            stats = df.groupby("FeatureIdx")["Importance"].agg(["mean", "sem"]).sort_index()
+            mean_matrix[:, j] = stats["mean"].values
+            se_matrix[:, j]   = stats["sem"].values
+
+        # normalize=True puts each method on a 0-1 scale (divide by its max, so
+        # noise stays ~0 and the top feature = 1) -- makes the panels comparable
+        # despite MDI (sums to 1) vs MDI-oob (covariance) living on different scales.
+        # Leave OFF for the null (data0): dividing near-zero noise by its max would
+        # amplify a fluctuation to 1 and fake structure.
+        if normalize:
+            m = np.nanmax(mean_matrix)
+            if m > 0:
+                mean_matrix = mean_matrix / m
+                se_matrix   = se_matrix / m
+
+        for i in range(p):
+            # solid line for relevant (signal) features, dashed for noise;
+            # relevant is a list/set of 0-indexed signal feature indices.
+            ls = "-" if (relevant is None or i in relevant) else "--"
+            line, = ax.plot(sample_size_levels, mean_matrix[i], marker="o",
+                            linestyle=ls, label=feature_names[i])
             ax.fill_between(sample_size_levels,
                             mean_matrix[i] - se_matrix[i],
                             mean_matrix[i] + se_matrix[i],
-                            alpha=0.15)
+                            color=line.get_color(), alpha=0.15)
 
         ax.set_xlabel("Sample size")
-        ax.set_ylabel(ylabel)
-        ax.set_title(f"{ylabel}")
-        ax.legend(fontsize=8)
+        ax.set_ylabel(title)
+        ax.set_title(title)
+        if yrange is not None:
+            ax.set_ylim(yrange)
         ax.grid(False)
 
-    plt.tight_layout()
+    # reserve a right strip and put ONE shared legend there, outside the panels
+    fig.tight_layout(rect=[0, 0, 0.88, 1])
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, title="Feature", loc="center left",
+               bbox_to_anchor=(0.89, 0.5), frameon=False)
     plt.show()
+
+
+def plot_auc_vs_minbucket(results_dir, min_bucket_levels):
+    """Stage 2 (MDI-oob-style AUC comparison): prints a TABLE of mean +/- SE AUC
+    per method (rows) per min-leaf size (columns), across reps. Reads
+    {results_dir}/auc_minbucket_{mb}_combined.csv (columns: method, auc).
+    Reading: does corrected_* track or beat mdi_oob, especially at small leaf
+    sizes (deep trees) where the cardinality bias is worst?"""
+    methods = [
+        ("standard_mdi",      "MDI"),
+        ("mdi_oob",           "MDI-oob"),
+        ("corrected_mdi",     "Corrected MDI"),
+        ("corrected_mdi_oob", "Corrected MDI-oob"),
+    ]
+
+    means = {m: [] for m, _ in methods}
+    ses   = {m: [] for m, _ in methods}
+    for mb in min_bucket_levels:
+        df = pd.read_csv(f"{results_dir}/auc_minbucket_{mb}_combined.csv")
+        stats = df.groupby("method")["auc"].agg(["mean", "sem"])
+        for m, _ in methods:
+            means[m].append(stats.loc[m, "mean"] if m in stats.index else float("nan"))
+            ses[m].append(stats.loc[m, "sem"] if m in stats.index else float("nan"))
+
+    # mean +/- SE table: rows = methods, columns = min-leaf sizes
+    table = pd.DataFrame(
+        {mb: {label: f"{means[m][j]:.3f} ± {ses[m][j]:.3f}" for m, label in methods}
+         for j, mb in enumerate(min_bucket_levels)}
+    ).reindex([label for _, label in methods])
+    table.index.name = "method"
+    table.columns.name = "min_leaf"
+    try:
+        display(table)
+    except NameError:
+        print(table.to_string())
+
+
+def auc_table(results_dir, min_bucket_levels, latex=False):
+    """Stage 2 AUC summary TABLE: mean +/- SE AUC per method (rows) per min-leaf
+    size (columns), across reps. Reads {results_dir}/auc_minbucket_{mb}_combined.csv
+    (columns: method, auc). Returns a DataFrame of 'mean +/- se' strings; if
+    latex=True also prints a LaTeX tabular for the paper."""
+    methods = ["standard_mdi", "mdi_oob", "corrected_mdi", "corrected_mdi_oob"]
+    rows = {}
+    for mb in min_bucket_levels:
+        df = pd.read_csv(f"{results_dir}/auc_minbucket_{mb}_combined.csv")
+        stats = df.groupby("method")["auc"].agg(["mean", "sem"])
+        rows[mb] = {
+            m: (f"{stats.loc[m, 'mean']:.3f} ± {stats.loc[m, 'sem']:.3f}"
+                if m in stats.index else "--")
+            for m in methods
+        }
+    table = pd.DataFrame(rows).reindex(methods)   # rows = methods, cols = leaf sizes
+    table.index.name = "method"
+    table.columns.name = "min_leaf"
+    if latex:
+        print(table.to_latex())
+    return table
+
+# def plot_samplesize_importance_aggregated(results_dir, sample_size_levels, p):
+#     import plotly.graph_objects as go
+#     from plotly.subplots import make_subplots
+
+#     feature_names = [f"X{i+1}" for i in range(p)]
+#     colors = [
+#         "#4C72B0", "#DD8452", "#55A868", "#C44E52", "#8172B3",
+#         "#937860", "#DA8BC3", "#8C8C8C", "#CCB974", "#64B5CD"
+#     ]
+
+#     panels = [
+#         ("naive_mdi",     "MDI",           1, 1),
+#         ("corrected_mdi", "Corrected MDI", 1, 2),
+#     ]
+
+#     fig = make_subplots(
+#         rows=1, cols=2,
+#         subplot_titles=[panel[1] for panel in panels],
+#         horizontal_spacing=0.1,
+#     )
+
+#     for prefix, ylabel, row, col in panels:
+#         mean_matrix = np.zeros((p, len(sample_size_levels)))
+#         se_matrix   = np.zeros((p, len(sample_size_levels)))
+
+#         for j, mb in enumerate(sample_size_levels):
+#             df = pd.read_csv(f"{results_dir}/{prefix}_samplesize_{mb}_combined.csv")
+#             df["FeatureIdx"] = df["Feature"].str.extract(r"(\d+)").astype(int) - 1
+#             stats = df.groupby("FeatureIdx")["Importance"].agg(["mean", "sem"]).sort_index()
+#             mean_matrix[:, j] = stats["mean"].values
+#             se_matrix[:, j]   = stats["sem"].values
+
+#         for i in range(p):
+#             color = colors[i % len(colors)]
+#             show_legend = (col == 1)
+
+#             # Shaded SE band
+#             fig.add_trace(go.Scatter(
+#                 x=list(sample_size_levels) + list(sample_size_levels)[::-1],
+#                 y=list(mean_matrix[i] + se_matrix[i]) + list(mean_matrix[i] - se_matrix[i])[::-1],
+#                 fill="toself",
+#                 fillcolor=color,
+#                 opacity=0.15,
+#                 line=dict(width=0),
+#                 showlegend=False,
+#                 hoverinfo="skip",
+#             ), row=row, col=col)
+
+#             # Mean line
+#             fig.add_trace(go.Scatter(
+#                 x=sample_size_levels,
+#                 y=mean_matrix[i],
+#                 mode="lines+markers",
+#                 name=feature_names[i],
+#                 line=dict(color=color, width=2),
+#                 marker=dict(size=6),
+#                 legendgroup=feature_names[i],
+#                 showlegend=show_legend,
+#             ), row=row, col=col)
+
+#     fig.update_layout(
+#         height=450,
+#         width=800,
+#         template="plotly_white",
+#         font=dict(family="Arial", size=13),
+#         legend=dict(title="Feature", orientation="v", x=1.02, y=1),
+#         margin=dict(l=50, r=120, t=60, b=50),
+#     )
+#     fig.update_xaxes(title_text="Sample size")
+#     fig.show()
+
+def plot_samplesize_importance_aggregated_mdi(results_dir, sample_size_levels, p):
+    from plotly.subplots import make_subplots
+    import plotly.graph_objects as go
+
+    feature_names = [f"X{i+1}" for i in range(p)]
+    colors = [
+        "#4C72B0", "#DD8452", "#55A868", "#C44E52", "#8172B3",
+        "#937860", "#DA8BC3", "#8C8C8C", "#CCB974", "#64B5CD"
+    ]
+
+    panels = [
+        ("naive_mdi_samplesize_{}_combined.csv",      "Classic MDI"),
+        ("corrected_mdi_samplesize_{}_combined.csv",  "Corrected MDI"),
+    ]
+
+    fig = make_subplots(rows=1, cols=2, subplot_titles=[title for _, title in panels])
+
+    # Pre-compute all data first so we can find a shared y range
+    all_data = []
+    for filename_template, _ in panels:
+        mean_matrix = np.zeros((p, len(sample_size_levels)))
+        se_matrix   = np.zeros((p, len(sample_size_levels)))
+        for j, mb in enumerate(sample_size_levels):
+            df = pd.read_csv(f"{results_dir}/{filename_template.format(mb)}")
+            df["FeatureIdx"] = df["Feature"].str.extract(r"(\d+)").astype(int) - 1
+            stats = df.groupby("FeatureIdx")["Importance"].agg(["mean", "sem"]).sort_index()
+            mean_matrix[:, j] = stats["mean"].values
+            se_matrix[:, j]   = stats["sem"].values
+        all_data.append((mean_matrix, se_matrix))
+
+    # Shared y-axis upper bound across both panels
+    y_max = max(
+        (m + s).max()
+        for mean_matrix, se_matrix in all_data
+        for m, s in zip(mean_matrix, se_matrix)
+    )
+    y_max *= 1.05  # small headroom
+
+    signal_indices = {0, 1, 2}  # X1, X2, X3 (0-indexed)
+
+    for col, ((mean_matrix, se_matrix), (_, title)) in enumerate(zip(all_data, panels), start=1):
+        for i in range(p):
+            color = colors[i % len(colors)]
+            show_legend = (row == 1 and col == 1)   # one legend entry per feature
+            is_signal = i in signal_indices
+            dash_style = 'solid' if is_signal else 'dash'
+
+            # Shaded SE band
+            fig.add_trace(go.Scatter(
+                x=list(sample_size_levels) + list(sample_size_levels)[::-1],
+                y=list(mean_matrix[i] + se_matrix[i]) + list(mean_matrix[i] - se_matrix[i])[::-1],
+                fill="toself",
+                fillcolor=color,
+                opacity=0.15,
+                line=dict(width=0),
+                showlegend=False,
+                hoverinfo="skip",
+            ), row=1, col=col)
+
+            # Mean line — solid for signal, dashed for noise
+            fig.add_trace(go.Scatter(
+                x=sample_size_levels,
+                y=mean_matrix[i],
+                mode="lines+markers",
+                name=feature_names[i],
+                line=dict(color=color, width=2, dash=dash_style),
+                marker=dict(size=6),
+                showlegend=show_legend,
+            ), row=1, col=col)
+
+    fig.update_layout(
+        height=450,
+        width=1100,
+        template="plotly_white",
+        font=dict(family="Arial", size=13),
+        legend=dict(title="Feature", orientation="v", x=1.02, y=1),
+        margin=dict(l=50, r=120, t=60, b=50),
+    )
+    fig.update_xaxes(title_text="Sample size")
+    fig.update_yaxes(range=[0, y_max])
+    fig.show()
 
 def plot_samplesize_importance_aggregated2(results_dir, sample_size_levels, p):
 
@@ -383,7 +726,8 @@ def plot_pvals(results, tau):
     plt.plot([0, 1], [0, 1], linestyle="--", color="red", label="Expected (Uniform)")
     plt.xlabel("P-value")
     plt.ylabel("ECDF")
-    plt.title(f"Empirical CDF of P-values of all splits-- tau{tau}")
+    #plt.title(f"Empirical CDF of P-values of all splits-- tau{tau}")
+    plt.title(f"Empirical CDF of P-values of all splits")
     plt.legend()
     plt.grid(True, linestyle="--", alpha=0.5)
     plt.show()
@@ -445,12 +789,18 @@ def get_path_to_root(node):
     
     return path
 
-def _split(X, y, R_idx, feature_index, threshold):
+# def _split(X, y, R_idx, feature_index, threshold):
     
+#     left_reg = X[:, feature_index] <= threshold
+#     right_reg = X[:, feature_index] > threshold
+
+#     return X[left_reg], y[left_reg], X[right_reg], y[right_reg], R_idx[left_reg], R_idx[right_reg]
+
+def _split(X, y, feature_index, threshold):
     left_reg = X[:, feature_index] <= threshold
     right_reg = X[:, feature_index] > threshold
 
-    return X[left_reg], y[left_reg], X[right_reg], y[right_reg], R_idx[left_reg], R_idx[right_reg]
+    return X[left_reg], y[left_reg], X[right_reg], y[right_reg]
 
 
 def build_P0_P1_P2(n, R1_idx, R2_idx):
@@ -491,6 +841,7 @@ def compute_comp(Y, P0, P1, P2, m):
     R1 = P1@Y / np.linalg.norm(P1@Y)
     
     return obs_r, T, R0, R1, P2Y  
+
 
 def reconstruct_Y(r, R0, R1, P2Y, T, m):
     y_reconstructed = (np.sqrt(r / (m - 2 + r)) * R0 + np.sqrt((m - 2) / (m - 2 + r)) * R1) * np.sqrt(T) + P2Y
