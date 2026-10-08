@@ -230,7 +230,7 @@ def _compute_auc(relevant_columns, p, results):
     true_labels = np.array([1 if i in relevant_columns else 0 for i in range(p)])
 
     aucs = {}
-    for name, df in zip(["mdi", "corrected_mdi", "mdi_oob", "corrected_mdi_bhq", "corrected_mdi_bhq_oob"], results[:5]):
+    for name, df in zip(["mdi", "corrected_mdi", "corrected_mdi_bhq", "corrected_mdi_bhq_oob"], results[:4]):
 
         df_sorted = df.copy()
         df_sorted["FeatureIdx"] = df_sorted["Feature"].str.extract(r"(\d+)").astype(int)
@@ -253,7 +253,7 @@ def generate_simulation_data2(n, p, noise_multiplier):
     noise = np.random.normal(loc = 0, scale = np.sqrt(noise_multiplier * np.var(0.2 * np.sum(X_test[:,relevant_columns] / (relevant_columns + 1), axis = 1))), size = (n))
     y_test = 0.2 * np.sum(X_test[:,relevant_columns] / (relevant_columns + 1), axis = 1) + noise
 
-    return X, y, X_test, y_test, relevant_columns
+    return X, y, X_test, y_test #, relevant_columns
 
 
 # def generate_simulation_data1(a, b, n, p, sigma):
@@ -267,6 +267,106 @@ def generate_simulation_data2(n, p, noise_multiplier):
 #     y_test = mu + noise
 
 #     return X, y, X_test, y_test
+
+## _tau_single_tree_mse for full dataset
+def _tau_single_tree_mse(arg):
+    X, y, X_test, y_test, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth = arg
+
+    tree = RRTree(
+        max_features=max_features,
+        min_samples_split=min_samples_split,
+        max_depth=max_depth,
+        min_bucket=min_bucket,
+        min_proportion=min_proportion,
+        tau=tau
+    )
+
+    tree.fit(X, y)
+    mse = np.mean((y_test - tree.predict(X_test))**2)
+
+    job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
+
+    pd.DataFrame({"mse": [mse], "tau": [tau]}).to_csv(f"tree_mse_tau_{tau}_rep_{job_id}.csv", index=False)
+
+
+## _tau_single_tree_mse for subsampling version
+def _tau_single_tree_mse(arg):
+    X, y, X_test, y_test, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth = arg
+
+    n = X.shape[0]
+    subsample_size = int(np.floor(0.63 * n))
+    idxs = np.random.choice(n, subsample_size, replace=False)
+    oob_idxs = np.setdiff1d(np.arange(n), idxs)
+
+    tree = RRTree(
+        max_features=max_features,
+        min_samples_split=min_samples_split,
+        max_depth=max_depth,
+        min_bucket=min_bucket,
+        min_proportion=min_proportion,
+        tau=tau
+    )
+
+    tree.fit(X[idxs], y[idxs])
+    mse = np.mean((y[oob_idxs] - tree.predict(X[oob_idxs]))**2)
+
+    job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
+    pd.DataFrame({"mse": [mse], "tau": [tau]}).to_csv(f"tree_mse_tau_{tau}_rep_{job_id}.csv", index=False)
+
+# For full dataset
+def _tau_single_forest_mse(arg):
+
+    X, y, X_test, y_test, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth, subsample = arg
+
+    forest = randomForest(
+        n_estimators=n_estimators,
+        max_features=max_features,
+        min_samples_split=min_samples_split,
+        max_depth=max_depth,
+        min_bucket=min_bucket,
+        min_proportion=min_proportion,
+        tau=tau, 
+        subsamp=subsample
+    )
+
+    forest.fit(X, y)
+    mse = np.mean((y_test - forest.predict(X_test))**2)
+
+    job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
+
+    pd.DataFrame({"mse": [mse], "tau": [tau]}).to_csv(f"forest_mse_tau_{tau}_rep_{job_id}.csv", index=False)
+
+# # For subsampling version, we will compute OOB MSE instead of test MSE since the test set is not used 
+# def _tau_single_forest_mse(arg):
+#       X, y, X_test, y_test, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth = arg
+
+#       forest = randomForest(
+#           n_estimators=n_estimators,
+#           max_features=max_features,
+#           min_samples_split=min_samples_split,
+#           max_depth=max_depth,
+#           min_bucket=min_bucket,
+#           min_proportion=min_proportion,
+#           tau=tau,
+#           subsamp=0.63
+#       )
+
+#       forest.fit(X, y)
+
+#       n = X.shape[0]
+#       oob_preds = np.zeros(n)
+#       num_trees = np.zeros(n)
+
+#       for estimator, oob_index in zip(forest.estimators, forest.oob_indices):
+#           oob_preds[oob_index] += estimator.predict(X[oob_index])
+#           num_trees[oob_index] += 1
+
+#       valid = num_trees > 0
+#       oob_preds[valid] /= num_trees[valid]
+#       mse = np.mean((y[valid] - oob_preds[valid])**2)
+
+#       job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
+#       pd.DataFrame({"mse": [mse], "tau": [tau]}).to_csv(f"forest_mse_tau_{tau}_rep_{job_id}.csv", index=False)
 
 def _tau_single_forest(arg):
 
@@ -376,7 +476,7 @@ def _alt_single_forest(arg):
 
     r_squared = compute_r_squared(forest, X_test, y_test)
 
-    results = forest.mdi, forest.corrected_mdi, forest.corrected_mdi_bhq, r_squared
+    results = forest.mdi, forest.corrected_mdi, forest.corrected_mdi_bhq, forest.corrected_mdi_bhq_oob ,forest.oob_score, r_squared
 
     job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")   
     if relevant_columns is not None:
@@ -385,12 +485,14 @@ def _alt_single_forest(arg):
 
     forest.mdi["true_label"] = forest.mdi["Feature"].str.extract(r"(\d+)").squeeze().astype(int).apply(lambda i: 1 if (i-1) in relevant_columns else 0)
     forest.corrected_mdi["true_label"] = forest.corrected_mdi["Feature"].str.extract(r"(\d+)").squeeze().astype(int).apply(lambda i: 1 if (i-1) in relevant_columns else 0)
-    forest.corrected_mdi_bhq["true_label"] = forest.corrected_mdi_bhq["Feature"].str.extract(r"(\d+)").squeeze().astype(int).apply(lambda i: 1 if (i-1) in relevant_columns else 0) 
+    forest.corrected_mdi_bhq["true_label"] = forest.corrected_mdi_bhq["Feature"].str.extract(r"(\d+)").squeeze().astype(int).apply(lambda i: 1 if (i-1) in relevant_columns else 0)
+    forest.corrected_mdi_bhq_oob["true_label"] = forest.corrected_mdi_bhq_oob["Feature"].str.extract(r"(\d+)").squeeze().astype(int).apply(lambda i: 1 if (i-1) in relevant_columns else 0)  
 
     forest.mdi.to_csv(f"mdi_alt_tau_{tau}_rep_{job_id}_noisemultiplier_{noise_multiplier}.csv", index=False)                                                                                                                                   
     forest.corrected_mdi.to_csv(f"corrected_mdi_alt_tau_{tau}_rep_{job_id}_noisemultiplier_{noise_multiplier}.csv", index=False)                                                                                                               
-    forest.corrected_mdi_bhq.to_csv(f"corrected_mdi_bhq_alt_tau_{tau}_rep_{job_id}_noisemultiplier_{noise_multiplier}.csv", index=False)                                                             
-    pd.DataFrame({"r_squared": [r_squared]}).to_csv(f"scores_alt_tau_{tau}_rep_{job_id}_noisemultiplier_{noise_multiplier}.csv", index=False)                                                                 
+    forest.corrected_mdi_bhq.to_csv(f"corrected_mdi_bhq_alt_tau_{tau}_rep_{job_id}_noisemultiplier_{noise_multiplier}.csv", index=False)  
+    forest.corrected_mdi_bhq_oob.to_csv(f"corrected_mdi_bhq_oob_alt_tau_{tau}_rep_{job_id}_noisemultiplier_{noise_multiplier}.csv", index=False)                                                                                                        
+    pd.DataFrame({"oob_score": [forest.oob_score], "r_squared": [r_squared]}).to_csv(f"scores_alt_tau_{tau}_rep_{job_id}_noisemultiplier_{noise_multiplier}.csv", index=False)                                                                  
     
 
 
@@ -453,9 +555,10 @@ def _minbucket_single_forest(arg):
     forest.fit(X, y)
 
     job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
+    forest.corrected_mdi.to_csv(f"corrected_mdi_minbucket_{min_bucket}_rep_{job_id}.csv", index=False)
     forest.corrected_mdi_bhq.to_csv(f"corrected_mdi_bhq_minbucket_{min_bucket}_rep_{job_id}.csv", index=False)
 
-    # forest.corrected_mdi_bhq_oob.to_csv(f"corrected_mdi_bhq_oob_minbuclet_{min_bucket}_rep_{job_id}.csv", index = False)
+    # forest.corrected_mdi_bhq_oob.to_csv(f"corrected_mdi_bhq_oob_minbucket_{min_bucket}_rep_{job_id}.csv", index = False)
 
     # Sklearn naive MDI
     classic_forest = RandomForestRegressor(
@@ -476,6 +579,7 @@ def _minbucket_single_forest(arg):
         "Importance": [score for _, score in classic_mdi_sorted]
     })
     classic_mdi_df.to_csv(f"naive_mdi_minbucket_{min_bucket}_rep_{job_id}.csv", index=False)
+
 
 def _minbucket_single_forest2(arg):
 
@@ -537,6 +641,7 @@ def _samplesize_single_forest(arg):
     forest.fit(X, y)
 
     job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
+    forest.corrected_mdi.to_csv(f"corrected_mdi_samplesize_{X.shape[0]}_rep_{job_id}.csv", index=False)
     forest.corrected_mdi_bhq.to_csv(f"corrected_mdi_bhq_samplesize_{X.shape[0]}_rep_{job_id}.csv", index=False)
 
     # forest.corrected_mdi_bhq_oob.to_csv(f"corrected_mdi_bhq_oob_minbuclet_{min_bucket}_rep_{job_id}.csv", index = False)
@@ -604,6 +709,31 @@ def _samplesize_single_forest2(arg):
     mdi_oob_df.to_csv(f"mdi_oob_samplesize_{X.shape[0]}_rep_{job_id}.csv", index=False)
 
 # This is for aggregating all p-values to check validity under null
+
+def _single_tree_pvals(arg):
+    
+    X,y, _,_, _, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth = arg
+
+    tree = RRTree(
+        max_features=max_features,
+        min_samples_split=min_samples_split,
+        max_depth=max_depth,
+        min_bucket=min_bucket,
+        min_proportion=min_proportion,
+        tau=tau
+    )
+    
+    
+    tree.fit(X, y)
+    tree.compute_p_values()
+
+    simulation_results = tree.inter_p_values
+
+    job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
+    filename = f"tree_under_null_tau_{tau}_rep_{job_id}.pkl"
+    with open(filename, "wb") as f:
+        pickle.dump(simulation_results, f)
+
 def _single_forest_pvals(arg):
     
     X,y, _,_, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth = arg
@@ -627,7 +757,8 @@ def _single_forest_pvals(arg):
     for estimator in forest.estimators:
         simulation_results.extend(estimator.inter_p_values)
     
-    filename = f"forest_under_null_tau_{tau}.pkl"
+    job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
+    filename = f"forest_under_null_tau_{tau}_rep_{job_id}.pkl"
     with open(filename, "wb") as f:
         pickle.dump(simulation_results, f)
 
@@ -856,15 +987,15 @@ if __name__ == '__main__':
     sample_size_levels = [50,100,200,500]
     tau_levels = [0.01, 0.1, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0]
 
-    noise_multipliers = [4,100]
-    for multiplier in noise_multipliers:
-        simulation_data2 = generate_simulation_data2(n, p, multiplier)
-        arg = (*simulation_data2, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, max_depth, multiplier)
-        _alt_single_other_forest(arg)
+    # noise_multipliers = [4,100]
+    # for multiplier in noise_multipliers:
+    #     simulation_data2 = generate_simulation_data2(n, p, multiplier)
+    #     arg = (*simulation_data2, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, max_depth, multiplier)
+    #     _alt_single_other_forest(arg)
 
-        for tau in tau_levels:
-            arg = (*simulation_data2, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth, multiplier)
-            _alt_single_forest(arg)
+    #     for tau in tau_levels:
+    #         arg = (*simulation_data2, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth, multiplier)
+    #         _alt_single_forest(arg)
 
     
     
@@ -877,20 +1008,21 @@ if __name__ == '__main__':
     min_bucket = 2
     min_bucket_levels = [2, 5, 10, 20, 30, 40, 50]
     sample_size_levels = [50,100,200,500]
-    tau_levels = [0.01, 0.1, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0]
 
+    tau_levels = [0.0, 0.0000000000000000000001, 0.00000000000001, 0.00000001, 0.000001, 0.00001, 0.0001, 0.001, 0.01, 0.1, 1.0, 2.0, 3.0, 4.0, 8.0, 16.0, 32.0, 64.0,128.0]
     #(null data) Simulation_Results9
     sim_data0 = generate_simulation_data1(n = 200, sigma = 1)   
     for tau in tau_levels:
         arg = (*sim_data0, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth)
-        _tau_single_forest(arg)
+    #    _tau_single_tree_mse(arg)
+        _tau_single_forest_mse(arg)
 
     # sim_data0 = generate_simulation_data0(n = 200, sigma = 1)
     # tau = 6
     
     # arg = (*sim_data0, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth)
     # _single_forest_pvals(arg)
-    
+      
 
     # tau = 1
     # sim_data0 = generate_simulation_data0(n = 200, sigma = 1)  

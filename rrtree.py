@@ -15,21 +15,26 @@ from scipy.interpolate import PchipInterpolator
 
 def fit_trees(arg):
 
-    X, y, min_samples_split, max_depth, min_proportion, min_bucket, tau, max_features = arg
+    X, y, min_samples_split, max_depth, min_proportion, min_bucket, tau, max_features, subsamp = arg
+    idxs = np.arange(X.shape[0])
+    s = int(subsamp * X.shape[0])
+    selected_idxs = np.random.choice(idxs, s, replace=False) 
+    OOB_idx = np.setdiff1d(idxs, selected_idxs)
 
+    
     tree = RRTree(min_samples_split = min_samples_split, max_depth = max_depth, 
                             min_proportion= min_proportion, min_bucket = min_bucket, tau = tau, 
                             max_features = max_features)
-    tree.fit(X, y)
+    tree.fit(X[selected_idxs], y[selected_idxs])
     tree.compute_p_values()
 
-    return tree
+    return tree, OOB_idx
 
 class randomForest:
 
     def __init__(self, max_depth = None, n_estimators = None, max_features = None, 
                  min_samples_split = None, min_proportion = None,
-                 min_bucket = None, tau = None):
+                 min_bucket = None, tau = None, subsamp = None):
         self.max_depth = max_depth
         self.n_estimators = n_estimators
         self.max_features = max_features
@@ -37,14 +42,17 @@ class randomForest:
         self.min_proportion= min_proportion
         self.min_bucket = min_bucket
         self.tau = tau
+        self.subsamp = subsamp
 
     def fit(self, X,y):
         self.X = X
         self.y = y
         self.n = X.shape[0]
         self.estimators = []
-        self.estimators= self.bootstrap_samples(X,y)
-        self.mdi, self.corrected_mdi, self.corrected_mdi_bhq = self.compute_MDI2()
+        self.oob_indices = []
+        self.estimators, self.oob_indices = self.bootstrap_samples(X,y)
+        self.mdi, self.corrected_mdi, self.corrected_mdi_bhq, self.corrected_mdi_bhq_oob = self.compute_MDI2()
+        self.oob_score = self.compute_oob_score()
 
     
     
@@ -54,7 +62,7 @@ class randomForest:
 
         
         args_list = [(X, y, self.min_samples_split, self.max_depth, self.min_proportion, self.min_bucket, self.tau, 
-               self.max_features) for _ in range(self.n_estimators)]
+               self.max_features, self.subsamp) for _ in range(self.n_estimators)]
         
             # Running the simulations
         with Pool(processes=n_jobs) as pool:
@@ -66,7 +74,10 @@ class randomForest:
         # Filtering out any none values
         simulation_results = [r for r in simulation_results if r is not None]
 
-        return simulation_results
+        # Currently a list of (tree, oob_index) tuples
+        trees, OOB_idxs =  zip(*simulation_results)
+
+        return trees, OOB_idxs
     
     # Without pool implementation
     # def bootstrap_samples(self, X, y):
@@ -102,6 +113,7 @@ class randomForest:
         feature_importance = np.zeros(p)
         corrected_feature_importance = np.zeros(p)
         corrected_feature_importance_bhq = np.zeros(p)
+        corrected_mdi_bhq_oob = np.zeros(p)
 
         p_vals = []
         for estimator in self.estimators:
@@ -110,7 +122,26 @@ class randomForest:
 
         threshold = compute_forest_threshold(p_vals, 0.05)
 
-        for estimator in self.estimators:
+        for estimator, oob_indxs in zip(self.estimators,self.oob_indices):
+            corrected_feature_importance_bhq_oob = np.zeros(p)
+            nodes = estimator.predict_nodes(X = self.X[oob_indxs])
+
+            paths = []
+            for node in nodes:
+                paths.append(get_path_to_root(node))
+
+            for oob_idx, path in enumerate(paths):
+                path = path[::-1] 
+            
+                for idx, node in enumerate(path):
+                    if idx + 1 <len(path):
+                        if (threshold is not None and node.p_val < threshold) or (threshold is None):
+                            corrected_feature_importance_bhq_oob[node.feature_index] += (path[idx+1].value - node.value) * self.y[oob_indxs[oob_idx]]
+            
+            corrected_feature_importance_bhq_oob /= len(oob_indxs)
+
+            corrected_mdi_bhq_oob += corrected_feature_importance_bhq_oob  
+
 
             internal_nodes = estimator.traverse_internal()
 
@@ -125,11 +156,19 @@ class randomForest:
         feature_importance /= len(self.estimators)
         corrected_feature_importance /= len(self.estimators)
         corrected_feature_importance_bhq /= len(self.estimators)
+        corrected_mdi_bhq_oob /= len(self.estimators)
 
-            
+        total = feature_importance.sum()
+        if total > 0:
+            feature_importance /= total
+            corrected_feature_importance /= total
+            corrected_feature_importance_bhq /= total
+            corrected_mdi_bhq_oob /= total
+
         fi = sorted(enumerate(feature_importance), key=lambda x: x[1], reverse=True)
         cfi = sorted(enumerate(corrected_feature_importance), key=lambda x: x[1], reverse=True)
         cfi_bhq = sorted(enumerate(corrected_feature_importance_bhq), key=lambda x: x[1], reverse=True)
+        cfi_bhq_oob = sorted(enumerate(corrected_mdi_bhq_oob), key=lambda x: x[1], reverse=True)
         feature_names = [f"feature_{i+1}" for i in range(len(fi))]
         
         fi_df = pd.DataFrame({
@@ -147,9 +186,14 @@ class randomForest:
             "Importance": [score for _, score in cfi_bhq]
         })
 
-    
+        cfi_bhq_oob_df = pd.DataFrame({
+            "Feature": [feature_names[i] for i, _ in cfi_bhq_oob],
+            "Importance": [score for _, score in cfi_bhq_oob]
+        })
 
-        return fi_df, cfi_df, cfi_bhq_df
+
+
+        return fi_df, cfi_df, cfi_bhq_df, cfi_bhq_oob_df
 
     def compute_MDI(self):
 
@@ -491,22 +535,21 @@ class RRTree:
                         "subset_features": i.subset_features
                     })    
                 
-            if np.isinf(obs_r) or np.isnan(obs_r):
-                # If either P1 @ Y is zero or both P0@Y and P1@Y are zero, in that case, we already know any split is spurious. So we add node.p_val to be 1.
-                # If we compute using the quad_conditional_cdf without exception, quad function will run into error. 
-                node.p_val = 1
-            else:
-                # CDF computed using quad
-                #F_val_quad = self.quad_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
-                F_val_inter = self.inter_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
+            # if np.isinf(obs_r) or np.isnan(obs_r):
+            #     # If either P1 @ Y is zero or both P0@Y and P1@Y are zero, in that case, we already know any split is spurious. So we add node.p_val to be 1.
+            #     # If we compute using the quad_conditional_cdf without exception, quad function will run into error. 
+            #     node.p_val = 1
+            # else:
+            #     # CDF computed using quad
+            #     #F_val_quad = self.quad_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
+            #     F_val_inter = self.inter_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
 
-                # Adding p-value to node
-                #node.p_val = 1 - F_val_quad
-                node.p_val = 1 - F_val_inter
-            
+            #     # Adding p-value to node
+            #     #node.p_val = 1 - F_val_quad
+            #     node.p_val = 1 - F_val_inter
 
-            # CDF computed using interpolation
-            # F_val_inter = self.inter_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
+            F_val_inter = self.inter_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
+            node.p_val = 1 - F_val_inter
 
             #self.quad_p_values.append(node.p_val)
             self.inter_p_values.append(node.p_val)
@@ -590,8 +633,8 @@ class RRTree:
                 total_gain += gain
                 num_splits += 1
             
-        if num_splits == 0 or total_gain == 0:                                        
-            return [], [], feature_indices 
+        if num_splits == 0 or total_gain == 0:
+            return [], [], feature_indices, 0
         
         tau = self.tau / num_splits * total_gain
 
@@ -646,31 +689,32 @@ class RRTree:
                 # Calculating information gain
                 gain = (sse_total - (sse_left + sse_right)) / np.sqrt(n_total)
 
-                score = (1/tau) * gain
+                score = gain if tau == 0 else (1/tau) * gain
                 
                 raw_scores.append(score)
                 possible_splits.append((threshold, feature_index))
                 
-        return raw_scores, possible_splits, feature_indices
+        return raw_scores, possible_splits, feature_indices, tau
     
     
     def _select_split(self, X, y, R_idx):
 
-        raw_scores, possible_splits, subset_features = self._compute_split_scores(X, y)      
+        raw_scores, possible_splits, subset_features, tau = self._compute_split_scores(X, y)      
                 
         # This will lead to ending _build_tree
         if not raw_scores:
             return None
             
-        # Subtract max to make sure the score does not go into overflow. Ended up happening for very small tau value (0.01)
-        raw_scores = np.array(raw_scores)
-        max_score = np.max(raw_scores) 
-        stable_scores = np.exp(raw_scores - max_score)
-        scores_norm = stable_scores / np.sum(stable_scores)
-
-        # Selecting the split
-        idxs = np.arange(len(possible_splits))
-        selected_idx = np.random.choice(idxs, p=scores_norm)
+        # When tau = 0, always pick best split 
+        if tau == 0:
+            selected_idx = np.argmax(raw_scores)
+        else:
+            # Subtract max to avoid overflow for small tau values
+            max_score = np.max(raw_scores)
+            stable_scores = np.exp(raw_scores - max_score)
+            scores_norm = stable_scores / np.sum(stable_scores)
+            idxs = np.arange(len(possible_splits))
+            selected_idx = np.random.choice(idxs, p=scores_norm)
 
         # Retrieving threshold and feature index for chosen split
         threshold, feature_index = possible_splits[selected_idx]
@@ -683,6 +727,10 @@ class RRTree:
 
         #Assigning X and Y to selected left and right regions
         X_left, y_left, X_right, y_right, R1_idx, R2_idx= _split(X, y, R_idx, feature_index, threshold)
+        
+        P0, P1, P2 = build_P0_P1_P2(self.n, R1_idx, R2_idx)
+        if np.linalg.norm(P1 @ y) < 1e-10 or np.linalg.norm(P0 @ y) < 1e-10:  
+            return None
 
         return X_left, y_left, R1_idx, X_right, y_right, R2_idx, subset_features
         
@@ -697,7 +745,7 @@ class RRTree:
         for split in self.selected_splits:
             
             # Recalculate all scores and possible splits based on reconstructed Y
-            raw_scores, possible_splits, _ = self._compute_split_scores(current_X, y_reconstructed, split["subset_features"])
+            raw_scores, possible_splits, _, _ = self._compute_split_scores(current_X, y_reconstructed, split["subset_features"])
 
             # Initialize the selection score            
             chosen_score = None
@@ -760,7 +808,7 @@ class RRTree:
         return num / den
 
     # Computing cdf using the interpolation method
-    def inter_conditional_cdf(self, obs_r, m, R0, R1, P2Y, T, ngrid=10000, ncoarse=200):
+    def inter_conditional_cdf(self, obs_r, m, R0, R1, P2Y, T, ngrid=10000, ncoarse=30):
         
         # Manually adjusting grid_width. Do you calculate 99.5th percentile on the uncorrected f_density?
         grid_width = f.ppf(0.995, dfn=1, dfd=m-2) + 0.1
