@@ -54,31 +54,54 @@ def _compute_mdi_oob_sklearn(forest, X, y):
 
     return importances / n_trees
 
+
+def _draw_X(n):
+      return np.column_stack([
+          np.random.binomial(1, 0.5, size=n),
+          np.random.randint(0, 4, size=n),
+          np.random.randint(0, 10, size=n),
+          np.random.randint(0, 20, size=n),
+          np.random.randint(0, 40, size=n),
+          np.random.normal(0, 1, size=n),
+          np.random.normal(0, 1, size=n)
+      ])
+def _signal_A(X, rho):
+    return rho * (2 * X[:, 0] - 1)
+
+def _signal_B(X):
+    Z1 = 2 * X[:, 0] - 1
+    Z3 = 2 * (X[:, 2] >= 5) - 1
+    Z6 = 2 * (X[:, 5] > 0) - 1
+    return 0.5 * Z1 + 0.4 * Z3 + 0.3 * Z6
+
 # Simulation setting 0
 def generate_simulation_data0(n, sigma):
-    X1 = np.random.binomial(1, 0.5, size = n)                                   
-    X2 = np.random.randint(0, 4, size = n)
-    X3 = np.random.randint(0, 10, size = n)                                     
-    X4 = np.random.randint(0, 20, size = n)
-    X5 = np.random.randint(0, 40, size = n)
-    X6 = np.random.normal(0,1, size = n)
-    X7 = np.random.normal(0,1,size = n)
-                                                                            
-    X = np.column_stack([X1, X2, X3, X4, X5, X6, X7])
+    X = _draw_X(n)
     y = np.random.normal(0, sigma, size=n)                               
                                                                             
-    X_test = np.column_stack([                                                                                     
-        np.random.binomial(1, 0.5, size=n),                                   
-        np.random.randint(0, 4, size=n),                                      
-        np.random.randint(0, 10, size=n),                                     
-        np.random.randint(0, 20, size=n),
-        np.random.randint(0, 40, size = n),
-        np.random.normal(0,1, size = n),
-        np.random.normal(0,1, size = n)
-    ])                                                                        
+    X_test = _draw_X(n)                                                                      
     y_test = np.random.normal(0, sigma, size=n)
                                                                             
     return X, y, X_test, y_test
+
+
+def generate_simulation_dataA(n, sigma, rho):
+    X = _draw_X(n)
+    y = _signal_A(X, rho) + np.random.normal(0, sigma, size=n)
+    X_test = _draw_X(n)
+    y_test = _signal_A(X_test, rho) + np.random.normal(0, sigma, size=n)
+    return X, y, X_test, y_test
+
+
+def generate_simulation_dataB(n, sigma):
+    X = _draw_X(n)
+    y = _signal_B(X) + np.random.normal(0, sigma, size=n)
+    X_test = _draw_X(n)
+    y_test = _signal_B(X_test) + np.random.normal(0, sigma, size=n)
+    return X, y, X_test, y_test
+
+
+
 
 def generate_simulation_data1(n, sigma):                             
     X1 = np.random.binomial(1, 0.5, size = n)                                   
@@ -127,8 +150,7 @@ def _compute_auc(relevant_columns, p, results,
 
 
 def _importance_vec_to_df(vec):
-    """Sort a length-p importance vector into a Feature/Importance DataFrame,
-    matching the RRT forest's importance-CSV format (as in _samplesize_single_forest)."""
+
     feature_names = [f"feature_{i+1}" for i in range(len(vec))]
     order = sorted(enumerate(vec), key=lambda x: x[1], reverse=True)
     return pd.DataFrame({
@@ -138,10 +160,7 @@ def _importance_vec_to_df(vec):
 
 
 def _sanity_single_forest(arg):
-    """One rep at one sample size. Follows _samplesize_single_forest: fit the RRT
-    forest and a standard sklearn forest, then dump sorted importance CSVs per
-    method (corrected_mdi, corrected_mdi_oob, standard_mdi, mdi_oob) keyed by the
-    sample size and the SLURM array task id."""
+
     (X, y, X_test, y_test, n_estimators, max_features, min_samples_split,
      min_proportion, min_bucket, tau, max_depth, subsamp) = arg
 
@@ -194,20 +213,7 @@ def generate_simulation_data2(n, p, sigma, n_signal=5):
 
 
 def generate_simulation_data_strobl(n, sigma, rho=0.9):
-    """Strobl et al. (2008) correlated signal/noise design.
-
-    12 Gaussian predictors with unit variance. The first 4 are block-correlated at
-    `rho` (Sigma_{jj'} = rho for j != j' <= 3); the remaining 8 are independent.
-    Coefficients [5, 5, 2, 0, -5, -5, -2, 0, 0, 0, 0, 0] => signal at indices
-    [0, 1, 2, 4, 5, 6]. The crux is index 3 (Strobl's X4): a NOISE variable
-    (beta = 0) correlated at `rho` with the strong signals X1, X2, X3. A biased
-    importance measure inflates X4; a good one keeps it down with the independent
-    noise (indices 7..11). Coefficients are kept raw (unit-variance predictors), so
-    they ARE the per-feature signal strengths -- no per-column normalization, unlike
-    the cardinality DGPs above. Difficulty is tuned through `sigma` (Strobl's own
-    noise sd is sqrt(0.5), which gives near-perfect R^2; pass a larger sigma for a
-    harder, more discriminating setting).
-    """
+    
     p = 12
     beta = np.array([5, 5, 2, 0, -5, -5, -2, 0, 0, 0, 0, 0], dtype=float)
     relevant_columns = [j for j in range(p) if beta[j] != 0]   # [0, 1, 2, 4, 5, 6]
@@ -230,10 +236,7 @@ def generate_simulation_data_strobl(n, sigma, rho=0.9):
 
 
 def _auc_single_forest(arg):
-    """One rep at one min-leaf size. Fits the RRT forest and a standard sklearn
-    forest, computes AUC (relevant vs noise) for all four methods, and dumps one
-    AUC file per rep keyed by the leaf size: auc_minbucket_{mb}_rep_{id}.csv with
-    columns (method, auc)."""
+
     (X, y, X_test, y_test, relevant_columns, n_estimators, max_features,
      min_samples_split, min_proportion, min_bucket, tau, max_depth, subsamp) = arg
 
@@ -864,13 +867,14 @@ if __name__ == '__main__':
     
 
     tau_n       = 200          # fixed sample size for tau selection
+    rho = 0.3
     tau_sigma   = 1
     tau_subsamp = 0.7
     tau_levels  = [0.0, 1e-22, 1e-14, 1e-8, 1e-6, 1e-5, 1e-4, 1e-3, 0.01, 0.1,
                    1.0, 2.0, 3.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0]
 
     # Same X, y across all tau (only tau varies); fresh data per rep via the seed.
-    tau_data = generate_simulation_data1(n=tau_n, sigma=tau_sigma)
+    tau_data = generate_simulation_dataB(n=tau_n, sigma=tau_sigma)
     for tau in tau_levels:
         arg = (*tau_data, n_estimators, max_features, min_samples_split,
                min_proportion, min_bucket, tau, max_depth, tau_subsamp)
