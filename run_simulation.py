@@ -348,6 +348,62 @@ def _tau_single_forest_mse(arg):
 
     pd.DataFrame({"mse": [mse], "tau": [tau]}).to_csv(f"forest_mse_tau_{tau}_rep_{job_id}.csv", index=False)
 
+
+def _main_single_forest(arg):
+
+    (X, y, setting, rep, n_estimators, max_features, min_samples_split,
+     min_proportion, min_bucket, tau, max_depth, subsamp) = arg
+
+    n, p = X.shape
+
+    forest = randomForest(
+        n_estimators=n_estimators,
+        max_features=max_features,
+        min_samples_split=min_samples_split,
+        max_depth=max_depth,
+        min_bucket=min_bucket,
+        min_proportion=min_proportion,
+        tau=tau,
+        subsamp=subsamp,
+        sub_pvals=False       
+    )
+    forest.fit(X, y)
+
+    rows = []
+    for t, estimator in enumerate(forest.estimators):
+        for node in estimator.traverse_internal():
+            rows.append((t, node.feature_index, len(node.membership), node.p_val_full,
+                         node.p_val_naive, node.impurity_decrease))
+    splits = pd.DataFrame(rows, columns=["tree", "feature", "m", "p_val_full",
+                                         "p_val_naive", "impurity_decrease"]).assign(rep=rep)
+    splits.to_csv(f"splits_{setting}_n_{n}_rep_{rep}.csv", index=False)
+
+    # Filtered MDI: impurity decrease of significant splits, averaged over trees
+    significant = splits[splits["p_val_full"] < 0.05]
+    filtered_mdi = (significant.groupby("feature")["impurity_decrease"].sum()
+                    .reindex(range(p), fill_value=0.0).to_numpy() / n_estimators)
+
+    base = standard_baselines(
+        X, y,
+        n_estimators=n_estimators,
+        max_features=max_features,
+        min_samples_leaf=min_bucket,
+        max_depth=None if max_depth == float("inf") else max_depth,
+    )
+    standard_mdi = base["standard_mdi_raw"]
+
+    def _normalize(v):
+        return v / v.sum() if v.sum() > 0 else np.zeros_like(v)
+
+    pd.DataFrame({
+        "feature": [f"X{j+1}" for j in range(p)],
+        "filtered_mdi": filtered_mdi,
+        "filtered_mdi_norm": _normalize(filtered_mdi),
+        "standard_mdi": standard_mdi,
+        "standard_mdi_norm": _normalize(standard_mdi),
+        "mdi_oob": base["mdi_oob"],
+    }).assign(rep=rep).to_csv(f"mdi_{setting}_n_{n}_rep_{rep}.csv", index=False)
+
 # # For subsampling version, we will compute OOB MSE instead of test MSE since the test set is not used 
 # def _tau_single_forest_mse(arg):
 #       X, y, X_test, y_test, n_estimators, max_features, min_samples_split, min_proportion, min_bucket, tau, max_depth = arg
@@ -854,31 +910,54 @@ if __name__ == '__main__':
 
     
 
+    # Thesis Setting
    
-    job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
-    np.random.seed(0 if job_id == "local" else int(job_id))
-
     max_features = 1/3
     min_samples_split = 2
     min_proportion = 0.2
     max_depth = float('inf')
     n_estimators = 100
     min_bucket = 2
-    
 
-    tau_n       = 200          # fixed sample size for tau selection
+    task_id = int(os.environ.get("SLURM_ARRAY_TASK_ID", 1))
+    n_reps = 100
+    setting = ["null", "A", "B"][(task_id - 1) // n_reps]
+    rep = (task_id - 1) % n_reps + 1
+
+    main_tau = 3.0
+    main_sigma = 1
+    main_subsamp = 0.7
     rho = 0.3
-    tau_sigma   = 1
-    tau_subsamp = 0.7
-    tau_levels  = [0.0, 1e-22, 1e-14, 1e-8, 1e-6, 1e-5, 1e-4, 1e-3, 0.01, 0.1,
-                   1.0, 2.0, 3.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0]
+    sample_size_levels = [100, 200, 300, 400, 500]
 
-    # Same X, y across all tau (only tau varies); fresh data per rep via the seed.
-    tau_data = generate_simulation_dataB(n=tau_n, sigma=tau_sigma)
-    for tau in tau_levels:
-        arg = (*tau_data, n_estimators, max_features, min_samples_split,
-               min_proportion, min_bucket, tau, max_depth, tau_subsamp)
-        _tau_single_forest_mse(arg)
+    for ss in sample_size_levels:
+        np.random.seed(rep * 1000 + ss)
+        if setting == "null":
+            data = generate_simulation_data0(n=ss, sigma=main_sigma)
+        elif setting == "A":
+            data = generate_simulation_dataA(n=ss, sigma=main_sigma, rho=rho)
+        else:
+            data = generate_simulation_dataB(n=ss, sigma=main_sigma)
+        arg = (data[0], data[1], setting, rep, n_estimators, max_features, min_samples_split,
+               min_proportion, min_bucket, main_tau, max_depth, main_subsamp)
+        _main_single_forest(arg)
+
+
+    # job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
+    # np.random.seed(0 if job_id == "local" else int(job_id))
+    #
+    # tau_n       = 200          # fixed sample size for tau selection
+    # tau_sigma   = 1
+    # tau_subsamp = 0.7
+    # tau_levels  = [0.0, 1e-22, 1e-14, 1e-8, 1e-6, 1e-5, 1e-4, 1e-3, 0.01, 0.1,
+    #                1.0, 2.0, 3.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0]
+    #
+    # # Same X, y across all tau (only tau varies); fresh data per rep via the seed.
+    # tau_data = generate_simulation_dataB(n=tau_n, sigma=tau_sigma)
+    # for tau in tau_levels:
+    #     arg = (*tau_data, n_estimators, max_features, min_samples_split,
+    #            min_proportion, min_bucket, tau, max_depth, tau_subsamp)
+    #     _tau_single_forest_mse(arg)
 
     
     # job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")

@@ -6,18 +6,12 @@ import pickle
 import glob
 import pandas as pd 
 
-def print_mse_boxplot(filename):
-    """Forest MSE per tau (seaborn), for tau selection. One box per tau across
-    reps; the dashed line marks the deterministic (smallest-tau) baseline median.
-    Pick the LARGEST tau whose box still sits at / near the line -- the most
-    randomization that doesn't degrade MSE."""
+def print_mse_boxplot(filename, save_path=None):
     df = pd.read_csv(filename).sort_values("tau")
 
-    # deterministic baseline (tau=0 if present, else smallest tau) -- numeric
     base_tau = 0.0 if (df["tau"] == 0.0).any() else df["tau"].min()
     med = df.loc[df["tau"] == base_tau, "mse"].median()
 
-    # clean ordered categorical tau labels
     labels = [f"{t:g}" for t in df["tau"].unique()]
     df = df.assign(tau=df["tau"].map(lambda t: f"{t:g}"))
 
@@ -32,6 +26,8 @@ def print_mse_boxplot(filename):
     plt.xticks(rotation=30)
     sns.despine()
     plt.tight_layout()
+    if save_path is not None:
+        plt.savefig(save_path, bbox_inches="tight")
     plt.show()
 
 def print_pertau_boxplot(filename):
@@ -205,13 +201,6 @@ def plot_samplesize_importance_aggregated(results_dir, sample_size_levels, p):
 
 
 def plot_samplesize_importance_aggregated_new(results_dir, sample_size_levels, p, yrange=None, relevant=None, normalize=False):
-    """4-method version (new pipeline), matplotlib 2x2 grid: MDI, MDI-oob,
-    Corrected MDI, Corrected MDI-oob. Reads
-    {results_dir}/{prefix}_samplesize_{ss}_combined.csv produced by new_aggregate.py.
-    Each panel: one line+marker per feature (mean +/- SE shaded band) vs sample size.
-    A single shared legend is placed OUTSIDE the panels (right). yrange=(low, high)
-    pins all panels to a common y-axis (e.g. (-0.2, 1) so flat null importances read
-    flat); None autoscales each panel."""
     feature_names = [f"X{i+1}" for i in range(p)]
     panels = [
         ("standard_mdi",      "MDI"),
@@ -272,11 +261,6 @@ def plot_samplesize_importance_aggregated_new(results_dir, sample_size_levels, p
 
 
 def plot_auc_vs_minbucket(results_dir, min_bucket_levels):
-    """Stage 2 (MDI-oob-style AUC comparison): prints a TABLE of mean +/- SE AUC
-    per method (rows) per min-leaf size (columns), across reps. Reads
-    {results_dir}/auc_minbucket_{mb}_combined.csv (columns: method, auc).
-    Reading: does corrected_* track or beat mdi_oob, especially at small leaf
-    sizes (deep trees) where the cardinality bias is worst?"""
     methods = [
         ("standard_mdi",      "MDI"),
         ("mdi_oob",           "MDI-oob"),
@@ -307,10 +291,6 @@ def plot_auc_vs_minbucket(results_dir, min_bucket_levels):
 
 
 def auc_table(results_dir, min_bucket_levels, latex=False):
-    """Stage 2 AUC summary TABLE: mean +/- SE AUC per method (rows) per min-leaf
-    size (columns), across reps. Reads {results_dir}/auc_minbucket_{mb}_combined.csv
-    (columns: method, auc). Returns a DataFrame of 'mean +/- se' strings; if
-    latex=True also prints a LaTeX tabular for the paper."""
     methods = ["standard_mdi", "mdi_oob", "corrected_mdi", "corrected_mdi_oob"]
     rows = {}
     for mb in min_bucket_levels:
@@ -1056,5 +1036,147 @@ def plot_histo_diff(results, tau):
     plt.legend()
     plt.grid(True, linestyle="--", alpha=0.3)
     
+    plt.tight_layout()
+    plt.show()
+
+
+def plot_null_pvals(results_dir, n):
+    splits = pd.read_csv(f"{results_dir}/splits_null_n_{n}_combined.csv")
+    print(splits["rep"].nunique(), "replications")
+    p_vals = splits["p_val_full"].to_numpy()
+
+    # Empirical cdf
+    plt.figure(figsize=(8, 5))
+    sns.ecdfplot(p_vals, color="blue", label="Conditional p-values")
+    plt.plot([0, 1], [0, 1], linestyle="--", color="red", label="Expected (Uniform)")
+    plt.xlabel("p-value")
+    plt.ylabel("ECDF")
+    plt.legend()
+    plt.grid(True, linestyle="--", alpha=0.5)
+    plt.show()
+
+    # Q-Q Plot
+    plt.figure(figsize=(8, 5))
+    sorted_p_values = np.sort(p_vals)
+    theoretical_quantiles = np.linspace(0, 1, len(p_vals))
+    plt.plot(theoretical_quantiles, sorted_p_values, marker=".", linestyle="", color="blue",
+             label="Conditional p-values", rasterized=True)
+    plt.plot([0, 1], [0, 1], linestyle="--", color="red", label="Expected (Uniform)")
+    plt.xlabel("Theoretical Uniform Quantiles")
+    plt.ylabel("Empirical p-values")
+    plt.legend()
+    plt.grid(True, linestyle="--", alpha=0.5)
+    plt.show()
+
+
+def rejection_rate(splits, p_col, alpha, features=None):
+    if features is not None:
+        splits = splits[splits["feature"].isin(features)]
+    per_rep = (splits[p_col] < alpha).groupby(splits["rep"]).mean()
+    return per_rep.mean(), per_rep.std() / np.sqrt(len(per_rep))
+
+
+def _fmt(mean, se):
+    return f"{mean:.3f} ({se:.3f})"
+
+
+def null_rejection_table(results_dir, sample_sizes, alphas=(0.01, 0.05, 0.10)):
+    tests = {"F-test": "p_val_naive", "Conditional": "p_val_full"}
+
+    rows, max_se = {}, 0
+    for n in sample_sizes:
+        splits = pd.read_csv(f"{results_dir}/splits_null_n_{n}_combined.csv")
+        row = {}
+        for alpha in alphas:
+            for test, col in tests.items():
+                mean, se = rejection_rate(splits, col, alpha)
+                row[(rf"$\alpha = {alpha:.2f}$", test)] = f"{mean:.3f}"
+                max_se = max(max_se, se)
+        rows[f"$n = {n}$"] = row
+    print(f"max SE = {max_se:.4f}")
+    return pd.DataFrame(rows).T
+
+
+def per_feature_table(results_dir, n=500, alpha=0.05, n_trees=100):
+    feature_names = ["$X_1$ (2)", "$X_2$ (4)", "$X_3$ (10)", "$X_4$ (20)", "$X_5$ (40)", "$X_6$ (cont.)", "$X_7$ (cont.)"]
+    tests = {"F-test": "p_val_naive", "Conditional": "p_val_full"}
+
+    splits = pd.read_csv(f"{results_dir}/splits_null_n_{n}_combined.csv")
+
+    per_tree = splits.groupby(["rep", "feature"]).size().unstack(fill_value=0) / n_trees
+    per_split = splits.groupby(["rep", "feature"])["impurity_decrease"].mean().unstack() * 1e3
+
+    rows = {}
+    for j, name in enumerate(feature_names):
+        counts, decrease = per_tree[j], per_split[j].dropna()
+        row = {"Splits per tree": f"{counts.mean():.1f} ({counts.std() / np.sqrt(len(counts)):.1f})",
+               "Mean impurity decrease (x1e-3)":
+                   f"{decrease.mean():.2f} ({decrease.std() / np.sqrt(len(decrease)):.2f})"}
+        row.update({test: _fmt(*rejection_rate(splits, col, alpha, [j]))
+                    for test, col in tests.items()})
+        rows[name] = row
+    return pd.DataFrame(rows).T
+
+
+def power_table(results_dir, sample_sizes, alpha=0.05):
+    tests = {"F-test": "p_val_naive", "Conditional": "p_val_full"}
+
+    rows = {}
+    for n in sample_sizes:
+        splits = pd.read_csv(f"{results_dir}/splits_A_n_{n}_combined.csv")
+        rows[f"$n = {n}$"] = {("Power ($X_1$)", test): _fmt(*rejection_rate(splits, col, alpha, [0]))
+                              for test, col in tests.items()}
+    return pd.DataFrame(rows).T
+
+
+def load_mdi(results_dir, setting, sample_sizes, alpha=0.05, n_trees=100):
+    frames = []
+    for n in sample_sizes:
+        mdi_n = pd.read_csv(f"{results_dir}/mdi_{setting}_n_{n}_combined.csv")
+        if alpha != 0.05:
+            splits = pd.read_csv(f"{results_dir}/splits_{setting}_n_{n}_combined.csv",
+                                 usecols=["feature", "p_val_full", "impurity_decrease", "rep"])
+            significant = splits[splits["p_val_full"] < alpha]
+            filtered = (significant.groupby(["rep", "feature"])["impurity_decrease"].sum() / n_trees
+                        ).rename("filtered_mdi").reset_index()
+            filtered["feature"] = "X" + (filtered["feature"] + 1).astype(str)
+            mdi_n = (mdi_n.drop(columns="filtered_mdi")
+                     .merge(filtered, on=["rep", "feature"], how="left")
+                     .fillna({"filtered_mdi": 0.0}))
+        frames.append(mdi_n.assign(n=n))
+    return pd.concat(frames)
+
+
+def plot_mdi_samplesize(results_dir, setting, sample_sizes, alpha=0.05,
+                        methods=("standard_mdi", "filtered_mdi"), band="se", p=7):
+    titles = {"standard_mdi": "Standard MDI",
+              "filtered_mdi": "Filtered MDI" if alpha == 0.05 else rf"Filtered MDI ($\alpha = {alpha}$)",
+              "mdi_oob": "MDI-oob"}
+    mdi = load_mdi(results_dir, setting, sample_sizes, alpha)
+    feature_labels = [f"X{i+1}" for i in range(p)]
+    colors = [
+        "#4C72B0", "#DD8452", "#55A868", "#C44E52", "#8172B3",
+        "#937860", "#DA8BC3", "#8C8C8C", "#CCB974", "#64B5CD"
+    ]
+    signal_features = {"null": set(), "A": {0}, "B": {0, 2, 5}}
+
+    fig, axes = plt.subplots(1, len(methods), figsize=(3.7 * len(methods), 3.6), sharey=True)
+    for ax, col in zip(axes, methods):
+        stats = mdi.groupby(["feature", "n"])[col].agg(["mean", "std", "count"])
+        for i, name in enumerate(feature_labels):
+            s = stats.loc[name].reindex(sample_sizes)
+            width = s["std"] if band == "sd" else s["std"] / np.sqrt(s["count"])
+            color = colors[i % len(colors)]
+            style = "-" if i in signal_features[setting] else "--"
+            ax.fill_between(sample_sizes, s["mean"] - width, s["mean"] + width,
+                            color=color, alpha=0.15, linewidth=0)
+            ax.plot(sample_sizes, s["mean"], style, color=color, lw=2, marker="o", ms=4, label=name)
+        ax.axhline(0, color="black", lw=0.6)
+        ax.set_title(titles[col])
+        ax.set_xlabel("Sample size")
+        ax.set_xticks(sample_sizes)
+        sns.despine(ax=ax)
+    axes[0].set_ylabel("MDI")
+    axes[-1].legend(title="Feature", frameon=False, loc="upper left", bbox_to_anchor=(1.02, 1))
     plt.tight_layout()
     plt.show()

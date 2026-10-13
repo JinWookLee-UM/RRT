@@ -8,15 +8,12 @@ tau_levels = [0.01, 0.1, 0.5, 1, 2, 4, 8, 16]
 
 noise_multipliers = [4, 100]
 min_bucket_levels = [2, 5, 10, 20, 30, 40, 50]
-sample_size_levels = [50,100,200,500]
+sample_size_levels = [100,200,300,400,500]
 
 tau = 4
 
 
 def combine_csvs(files, out):
-    """Concatenate the per-rep CSVs into `out`, then delete the per-rep files.
-    Deletion runs ONLY after a successful write -- if a read/concat/write raises,
-    the originals are left untouched."""
     if not files:
         return
     pd.concat([pd.read_csv(f) for f in files]).to_csv(out, index=False)
@@ -25,8 +22,6 @@ def combine_csvs(files, out):
 
 
 def combine_pkls(files, out):
-    """Same idea for the pickle result files: combine, then delete the per-rep
-    pickles only after the combined pickle is written."""
     if not files:
         return
     combined = []
@@ -68,6 +63,12 @@ for ss in sample_size_levels:
     for prefix in ["corrected_mdi", "corrected_mdi_oob", "standard_mdi", "mdi_oob"]:
         combine_csvs(glob.glob(f"{prefix}_samplesize_{ss}_rep_*.csv"),
                      f"{prefix}_samplesize_{ss}_combined.csv")
+
+# Main experiment (null, A, B): one combined file per setting and sample size
+for setting in ["null", "A", "B"]:
+    for ss in sample_size_levels:
+        combine_csvs(glob.glob(f"splits_{setting}_n_{ss}_rep_*.csv"), f"splits_{setting}_n_{ss}_combined.csv")
+        combine_csvs(glob.glob(f"mdi_{setting}_n_{ss}_rep_*.csv"), f"mdi_{setting}_n_{ss}_combined.csv")
 
 # Stage 2 (min-leaf sweep): AUC per method, one combined file per leaf size
 auc_files = glob.glob("auc_minbucket_*_rep_*.csv")

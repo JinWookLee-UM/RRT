@@ -4,7 +4,7 @@ from scipy.stats import f
 from scipy.integrate import quad
 from scipy.special import logsumexp
 import pandas as pd
-from utils import reconstruct_Y
+from utils import reconstruct_Y, naive_conditional_cdf
 from utils import build_P0_P1_P2, compute_m, compute_comp
 from utils import _split, get_path_to_root
 from tqdm import tqdm
@@ -15,7 +15,10 @@ from scipy.interpolate import PchipInterpolator
 
 def fit_trees(arg):
 
-    X, y, min_samples_split, max_depth, min_proportion, min_bucket, tau, max_features, subsamp, compute_pvals = arg
+    X, y, min_samples_split, max_depth, min_proportion, min_bucket, tau, max_features, subsamp, compute_pvals, sub_pvals, seed = arg
+ 
+    np.random.seed(seed)
+
     idxs = np.arange(X.shape[0])
     s = int(subsamp * X.shape[0])
     selected_idxs = np.random.choice(idxs, s, replace=False)
@@ -27,7 +30,7 @@ def fit_trees(arg):
     tree.fit(X, y, selected_idxs)
     if compute_pvals:
         tree.assign_membership()
-        tree.compute_p_values()
+        tree.compute_p_values(sub_pvals = sub_pvals)
 
     return tree, OOB_idx
 
@@ -35,7 +38,8 @@ class randomForest:
 
     def __init__(self, max_depth = None, n_estimators = None, max_features = None,
                  min_samples_split = None, min_proportion = None,
-                 min_bucket = None, tau = None, subsamp = None, compute_pvals = True):
+                 min_bucket = None, tau = None, subsamp = None, compute_pvals = True,
+                 sub_pvals = True):
         self.max_depth = max_depth
         self.n_estimators = n_estimators
         self.max_features = max_features
@@ -45,6 +49,7 @@ class randomForest:
         self.tau = tau
         self.subsamp = subsamp
         self.compute_pvals = compute_pvals
+        self.sub_pvals = sub_pvals
 
     def fit(self, X,y):
         self.X = X
@@ -63,8 +68,10 @@ class randomForest:
         n_jobs = int(os.environ.get("SLURM_CPUS_PER_TASK", cpu_count())) 
 
         
+        seeds = np.random.randint(0, 2**31 - 1, size=self.n_estimators)
+
         args_list = [(X, y, self.min_samples_split, self.max_depth, self.min_proportion, self.min_bucket, self.tau,
-               self.max_features, self.subsamp, self.compute_pvals) for _ in range(self.n_estimators)]
+               self.max_features, self.subsamp, self.compute_pvals, self.sub_pvals, seed) for seed in seeds]
         
             # Running the simulations
         with Pool(processes=n_jobs) as pool:
@@ -103,23 +110,24 @@ class randomForest:
             p_vals.extend(estimator.inter_p_values)
 
         for estimator, oob_indxs in zip(self.estimators,self.oob_indices):
-            cor_mdi_oob_tree = np.zeros(p)
-            nodes = estimator.predict_nodes(X = self.X[oob_indxs])
+            if self.sub_pvals:
+                cor_mdi_oob_tree = np.zeros(p)
+                nodes = estimator.predict_nodes(X = self.X[oob_indxs])
 
-            paths = []
-            for node in nodes:
-                paths.append(get_path_to_root(node))
+                paths = []
+                for node in nodes:
+                    paths.append(get_path_to_root(node))
 
-            for oob_idx, path in enumerate(paths):
-                path = path[::-1] 
-            
-                for idx, node in enumerate(path):
-                    if idx + 1 <len(path):
-                        if node.p_val < 0.05:
-                            cor_mdi_oob_tree[node.feature_index] += (path[idx+1].value - node.value) * self.y[oob_indxs[oob_idx]]
-            
-            cor_mdi_oob_tree /= len(oob_indxs)
-            corrected_mdi_oob += cor_mdi_oob_tree 
+                for oob_idx, path in enumerate(paths):
+                    path = path[::-1] 
+                
+                    for idx, node in enumerate(path):
+                        if idx + 1 <len(path):
+                            if node.p_val < 0.05:
+                                cor_mdi_oob_tree[node.feature_index] += (path[idx+1].value - node.value) * self.y[oob_indxs[oob_idx]]
+                
+                cor_mdi_oob_tree /= len(oob_indxs)
+                corrected_mdi_oob += cor_mdi_oob_tree 
 
             internal_nodes = estimator.traverse_internal()
         
@@ -169,7 +177,7 @@ class TreeNode:
                  left=None, right=None, value=None, prev_branch=None,
                  prev_node=None, membership=None, sub_membership=None, depth=0,
                  randomization=None, sd_rand=1., terminal=None, impurity_decrease = None, p_val = None, p_val_full = None,
-                 subset_features = None):
+                 p_val_naive = None, subset_features = None):
         self.feature_index = feature_index  # Index of the feature to split on
         self.threshold = threshold  # Threshold value to split on
         self.left = left  # Left child node
@@ -185,6 +193,7 @@ class TreeNode:
         self.impurity_decrease = impurity_decrease
         self.p_val = p_val
         self.p_val_full = p_val_full
+        self.p_val_naive = p_val_naive
         self.value = value
         self.subset_features = subset_features
 
@@ -204,6 +213,7 @@ class RRTree:
         self.terminal_parents = []
         self.features = []
         self.inter_p_values_full = []
+        self.inter_p_values_naive = []
         self.inter_p_values = []
         self.selected_split = {}
         self.selected_splits = []
@@ -262,7 +272,7 @@ class RRTree:
         left_subtree = self._build_tree(X_left, y_left, depth + 1, sub_R1_idx, left_prev_branch)
         right_subtree = self._build_tree(X_right, y_right, depth + 1, sub_R2_idx, right_prev_branch)
 
-        impurity_decrease = (len(y) / self.n) * np.var(y) - (len(y_left) / self.n) * np.var(y_left) - (len(y_right) / self.n) * np.var(y_right)
+        impurity_decrease = (len(y) / self.sub_n) * np.var(y) - (len(y_left) / self.sub_n) * np.var(y_left) - (len(y_right) / self.sub_n) * np.var(y_right)
 
         cur_node = TreeNode(
             value = value,
@@ -366,51 +376,52 @@ class RRTree:
         return result
 
 
-    def compute_p_values(self):
+    def compute_p_values(self, sub_pvals = True):
 
         internal_nodes = self.traverse_internal()
 
-        for node in internal_nodes:
+        if sub_pvals:
+            for node in internal_nodes:
 
-            self.selected_splits = []
+                self.selected_splits = []
 
-            sub_R1_idx = node.left.sub_membership
-            sub_R2_idx = node.right.sub_membership
+                sub_R1_idx = node.left.sub_membership
+                sub_R2_idx = node.right.sub_membership
 
-            # Building matrix
-            P0, P1, P2 = build_P0_P1_P2(self.sub_n, sub_R1_idx, sub_R2_idx)
+                # Building matrix
+                P0, P1, P2 = build_P0_P1_P2(self.sub_n, sub_R1_idx, sub_R2_idx)
 
-            # Number of data points in node
-            m = compute_m(sub_R1_idx, sub_R2_idx)
+                # Number of data points in node
+                m = compute_m(sub_R1_idx, sub_R2_idx)
 
-            # Build components for conditional density 
-            obs_r, T, R0, R1, P2Y = compute_comp(self.y[self.selected_idxs], P0, P1, P2, m)
+                # Build components for conditional density 
+                obs_r, T, R0, R1, P2Y = compute_comp(self.y[self.selected_idxs], P0, P1, P2, m)
 
-            # Need to get all splits. Go through all prev_branch and get feature index, threshold until you reach parent node.
-            # Add all into self.selected_splits and reverse the order. You start from the top. 
-            path = get_path_to_root(node)
-            path = path[::-1] 
+                # Need to get all splits. Go through all prev_branch and get feature index, threshold until you reach parent node.
+                # Add all into self.selected_splits and reverse the order. You start from the top. 
+                path = get_path_to_root(node)
+                path = path[::-1] 
             
-            # Direction of current node is in .prev_branch of the node that comes after
-            for idx, i in enumerate(path):
-                if idx + 1 < len(path):
-                    direction = path[idx+1].prev_branch[-1][2]
-                else:
-                    direction = None
+                # Direction of current node is in .prev_branch of the node that comes after
+                for idx, i in enumerate(path):
+                    if idx + 1 < len(path):
+                        direction = path[idx+1].prev_branch[-1][2]
+                    else:
+                        direction = None
 
-                # Create list for selected_splits for the node
-                self.selected_splits.append({
-                        "feature_index": i.feature_index,
-                        "threshold": i.threshold,
-                        "direction": direction,
-                        "subset_features": i.subset_features
-                    })    
+                    # Create list for selected_splits for the node
+                    self.selected_splits.append({
+                            "feature_index": i.feature_index,
+                            "threshold": i.threshold,
+                            "direction": direction,
+                            "subset_features": i.subset_features
+                        })    
 
-            F_val_inter = self.inter_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
-            node.p_val = 1 - F_val_inter
+                F_val_inter = self.inter_conditional_cdf(obs_r, m, R0, R1, P2Y, T)
+                node.p_val = 1 - F_val_inter
 
-            self.inter_p_values.append(node.p_val)
-            self.features.append(node.feature_index)
+                self.inter_p_values.append(node.p_val)
+                self.features.append(node.feature_index)
 
         for node in internal_nodes:
 
@@ -450,8 +461,10 @@ class RRTree:
 
             F_val_inter = self.inter_conditional_cdf(obs_r, m, R0, R1, P2Y, T, full = True)
             node.p_val_full = 1 - F_val_inter
+            node.p_val_naive = 1 - naive_conditional_cdf(obs_r, m)
 
             self.inter_p_values_full.append(node.p_val_full)
+            self.inter_p_values_naive.append(node.p_val_naive)
 
 
 
@@ -713,11 +726,11 @@ class RRTree:
 
         
         if full:
-            # Manually adjusting grid_width. Do you calculate 99.5th percentile on the uncorrected f_density?
             grid_width = f.ppf(0.995, dfn=1, dfd=m-2) + 0.1
-            # Using a squared grid to assign more points near zero and less to the right. The density goes to infinity at zero
+            grid_width = max(grid_width, 1.5 * obs_r)
             sqrt_grid = np.linspace(np.sqrt(0.00001), np.sqrt(grid_width), ngrid)
             grid = sqrt_grid ** 2  
+            grid = np.sort(np.append(grid, obs_r))
             
             # linear coarse grid
             # eval_grid = np.linspace(0.00001, grid_width, ncoarse)
@@ -752,7 +765,9 @@ class RRTree:
             final_prob = np.exp(corrected_prob)
 
             # Instead of rectangles, use trapezoid to approximate area under the curve.
-            denom = np.trapezoid(final_prob, grid)
+            # Approximating the tail using the last coarse point. We assume the selection probability is more or less constant after the last coarse point.
+            tail = sel_probs_coarse[-1] * f.sf(grid_width, dfn=1, dfd=m-2)
+            denom = np.trapezoid(final_prob, grid) + tail
 
             # Calculating numerator. 
             # If/else here is a safety check in case there is less than two points below obs_r. You need at least two points to compute area of trapezoid!
@@ -764,11 +779,11 @@ class RRTree:
             return (num / denom)
 
         else:
-            # Manually adjusting grid_width. Do you calculate 99.5th percentile on the uncorrected f_density?
             grid_width = f.ppf(0.995, dfn=1, dfd=m-2) + 0.1
-            # Using a squared grid to assign more points near zero and less to the right. The density goes to infinity at zero
+            grid_width = max(grid_width, 1.5 * obs_r)
             sqrt_grid = np.linspace(np.sqrt(0.00001), np.sqrt(grid_width), ngrid)
             grid = sqrt_grid ** 2  
+            grid = np.sort(np.append(grid, obs_r))
             
             # linear coarse grid
             # eval_grid = np.linspace(0.00001, grid_width, ncoarse)
@@ -803,7 +818,8 @@ class RRTree:
             final_prob = np.exp(corrected_prob)
 
             # Instead of rectangles, use trapezoid to approximate area under the curve.
-            denom = np.trapezoid(final_prob, grid)
+            tail = sel_probs_coarse[-1] * f.sf(grid_width, dfn=1, dfd=m-2)
+            denom = np.trapezoid(final_prob, grid) + tail
 
             # Calculating numerator. 
             # If/else here is a safety check in case there is less than two points below obs_r. You need at least two points to compute area of trapezoid!
