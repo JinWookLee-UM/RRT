@@ -178,11 +178,11 @@ class TreeNode:
                  prev_node=None, membership=None, sub_membership=None, depth=0,
                  randomization=None, sd_rand=1., terminal=None, impurity_decrease = None, p_val = None, p_val_full = None,
                  p_val_naive = None, subset_features = None):
-        self.feature_index = feature_index  # Index of the feature to split on
+        self.feature_index = feature_index  # Index of feature to split on
         self.threshold = threshold  # Threshold value to split on
         self.left = left  # Left child node
         self.right = right  # Right child node
-        self.prev_branch = prev_branch  # List of (j, s, e) depicting a previous branch
+        self.prev_branch = prev_branch  # List depicting previous branch
         self.prev_node = prev_node
         self.membership = membership
         self.sub_membership = sub_membership
@@ -229,8 +229,8 @@ class RRTree:
         self.sub_n = len(selected_idxs)
         self.root = self._build_tree(self.X[self.selected_idxs], self.y[self.selected_idxs])
 
-    # Build tree was modified using the idea of recursion from the CART.py algorithm
-    # The final node is the root node and from it you can get all the nodes all the way to the terminal nodes
+    # Build tree was based on the idea of recursion from the CART.py algorithm
+    # Final node is root node and you can get internal nodes all the way to terminal nodes from it
     def _build_tree(self, X, y, depth=0, sub_R_idx = None,prev_branch=None):
 
 
@@ -765,12 +765,12 @@ class RRTree:
             final_prob = np.exp(corrected_prob)
 
             # Instead of rectangles, use trapezoid to approximate area under the curve.
-            # Approximating the tail using the last coarse point. We assume the selection probability is more or less constant after the last coarse point.
+            # Approximating the tail using the last coarse point. We assume the selection probability is more or less constant after the last coarse point
             tail = sel_probs_coarse[-1] * f.sf(grid_width, dfn=1, dfd=m-2)
             denom = np.trapezoid(final_prob, grid) + tail
 
             # Calculating numerator. 
-            # If/else here is a safety check in case there is less than two points below obs_r. You need at least two points to compute area of trapezoid!
+            # If/else here is safety check in case there is less than two points below obs_r. Two points needed at least to compute trapezoid area
             if np.sum(grid <= obs_r) < 2: # If there is actually one or zero point here, area = 0.
                 num = 0.0 
             else:  # Otherwise, calculate area from 0 to observed r
@@ -818,11 +818,12 @@ class RRTree:
             final_prob = np.exp(corrected_prob)
 
             # Instead of rectangles, use trapezoid to approximate area under the curve.
+            # Approximating the tail using the last coarse point. We assume the selection probability is more or less constant after the last coarse point
             tail = sel_probs_coarse[-1] * f.sf(grid_width, dfn=1, dfd=m-2)
             denom = np.trapezoid(final_prob, grid) + tail
 
             # Calculating numerator. 
-            # If/else here is a safety check in case there is less than two points below obs_r. You need at least two points to compute area of trapezoid!
+            # If/else here is safety check in case there is less than two points below obs_r. Two points needed at least to compute trapezoid area
             if np.sum(grid <= obs_r) < 2: # If there is actually one or zero point here, area = 0.
                 num = 0.0 
             else:  # Otherwise, calculate area from 0 to observed r

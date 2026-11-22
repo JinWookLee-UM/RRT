@@ -9,9 +9,9 @@ import os
 import pandas as pd
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.inspection import permutation_importance
-from baselines import standard_baselines, auc_vs_noise   # published baselines: standard MDI + MDI-oob
+from baselines import standard_baselines, auc_vs_noise   
 try:
-    import shap                              # only used by old baseline funcs; optional
+    import shap                       
 except ImportError:
     shap = None
 
@@ -243,7 +243,7 @@ def _auc_single_forest(arg):
     p = X.shape[1]
     job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
 
-    # --- RRT filtered methods (on the randomized trees) ---
+    # Randomized forest
     forest = randomForest(
         n_estimators=n_estimators,
         max_features=max_features,
@@ -256,7 +256,7 @@ def _auc_single_forest(arg):
     )
     forest.fit(X, y)
 
-    # --- published baselines (standard sklearn forest, same leaf size) ---
+    # baseline
     base = standard_baselines(
         X, y,
         n_estimators=n_estimators,
@@ -265,7 +265,7 @@ def _auc_single_forest(arg):
         max_depth=None if max_depth == float("inf") else max_depth,
     )
 
-    # --- AUC (relevant vs noise) for all four methods ---
+    # AUC
     rrt_auc = _compute_auc(relevant_columns, p,
                            (forest.corrected_mdi, forest.corrected_mdi_oob),
                            names=("corrected_mdi", "corrected_mdi_oob"))
@@ -378,7 +378,7 @@ def _main_single_forest(arg):
                                          "p_val_naive", "impurity_decrease"]).assign(rep=rep)
     splits.to_csv(f"splits_{setting}_n_{n}_rep_{rep}.csv", index=False)
 
-    # Filtered MDI: impurity decrease of significant splits, averaged over trees
+    # Filtered MDI
     significant = splits[splits["p_val_full"] < 0.05]
     filtered_mdi = (significant.groupby("feature")["impurity_decrease"].sum()
                     .reindex(range(p), fill_value=0.0).to_numpy() / n_estimators)
@@ -389,6 +389,7 @@ def _main_single_forest(arg):
         max_features=max_features,
         min_samples_leaf=min_bucket,
         max_depth=None if max_depth == float("inf") else max_depth,
+        compute_oob=False,
     )
     standard_mdi = base["standard_mdi_raw"]
 
@@ -924,10 +925,10 @@ if __name__ == '__main__':
     setting = ["null", "A", "B"][(task_id - 1) // n_reps]
     rep = (task_id - 1) % n_reps + 1
 
-    main_tau = 3.0
+    main_tau = {"null": 0.1, "A": 0.1, "B": 3.0}[setting]
     main_sigma = 1
     main_subsamp = 0.7
-    rho = 0.3
+    rho = 0.4
     sample_size_levels = [100, 200, 300, 400, 500]
 
     for ss in sample_size_levels:
@@ -945,30 +946,30 @@ if __name__ == '__main__':
 
     # job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
     # np.random.seed(0 if job_id == "local" else int(job_id))
-    #
-    # tau_n       = 200          # fixed sample size for tau selection
+    
+    # tau_n       = 200     
     # tau_sigma   = 1
     # tau_subsamp = 0.7
-    # tau_levels  = [0.0, 1e-22, 1e-14, 1e-8, 1e-6, 1e-5, 1e-4, 1e-3, 0.01, 0.1,
+    # tau_levels  = [0.0, 1e-8, 1e-4, 1e-3, 0.01, 0.1,
     #                1.0, 2.0, 3.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0]
-    #
+    
     # # Same X, y across all tau (only tau varies); fresh data per rep via the seed.
-    # tau_data = generate_simulation_dataB(n=tau_n, sigma=tau_sigma)
+    # tau_data = generate_simulation_dataA(n=tau_n, sigma=tau_sigma, rho = 0.3)
     # for tau in tau_levels:
     #     arg = (*tau_data, n_estimators, max_features, min_samples_split,
     #            min_proportion, min_bucket, tau, max_depth, tau_subsamp)
     #     _tau_single_forest_mse(arg)
 
-    
+
     # job_id = os.environ.get("SLURM_ARRAY_TASK_ID", "local")
     # np.random.seed(0 if job_id == "local" else int(job_id))
     # tau_levels = [0.0, 1e-22, 1e-14, 1e-8, 1e-6, 1e-5, 1e-4, 1e-3, 0.01, 0.1,
     #               1.0, 2.0, 3.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0]
     # s2_tau_n          = 1000
     # s2_tau_p          = 50
-    # s2_tau_sigma      = 4.0           # match the Stage 2 noise level
+    # s2_tau_sigma      = 4.0          
     # s2_tau_mtry       = 10 / s2_tau_p
-    # s2_tau_min_bucket = 5            # fixed leaf size for tau selection
+    # s2_tau_min_bucket = 5       
     # s2_tau_subsamp    = 0.7
     # X2t, y2t, X2tt, y2tt, _ = generate_simulation_data2(s2_tau_n, s2_tau_p, s2_tau_sigma)
     # for tau in tau_levels:
@@ -981,7 +982,7 @@ if __name__ == '__main__':
     # tau_levels = [0.0, 1e-22, 1e-14, 1e-8, 1e-6, 1e-5, 1e-4, 1e-3, 0.01, 0.1,
     #               1.0, 2.0, 3.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0]
     # s3_tau_n       = 200
-    # s3_tau_sigma   = 4.0          # match the Stage 3 noise level
+    # s3_tau_sigma   = 4.0       
     # s3_tau_subsamp = 0.7
     # X3t, y3t, X3tt, y3tt, _ = generate_simulation_data_strobl(s3_tau_n, s3_tau_sigma)
     # for tau in tau_levels:
@@ -995,17 +996,17 @@ if __name__ == '__main__':
     #
     # sample_size_levels = [50, 100, 200, 500]
     # sanity_sigma   = 1
-    # sanity_tau     = 1.0          # <-- set to the tau chosen from the MSE boxplot
+    # sanity_tau     = 1.0       
     # sanity_subsamp = 0.7
     #
-    # # ---- data0: null ----
+    # # null
     # for ss in sample_size_levels:
     #     data0 = generate_simulation_data0(n=ss, sigma=sanity_sigma)
     #     arg = (*data0, n_estimators, max_features, min_samples_split,
     #            min_proportion, min_bucket, sanity_tau, max_depth, sanity_subsamp)
     #     _sanity_single_forest(arg)
     #
-    # # ---- data1: signal at X1, X3, X5 -> indices 0, 2, 4 (run separately) ----
+    # # signal at X1, X3, X5 
     # for ss in sample_size_levels:
     #     data1 = generate_simulation_data1(n=ss, sigma=sanity_sigma)
     #     arg = (*data1, n_estimators, max_features, min_samples_split,
@@ -1018,8 +1019,8 @@ if __name__ == '__main__':
     #
     # s2_n       = 1000
     # s2_p       = 50
-    # s2_sigma   = 4.0          # ~R^2 0.25; tune so mdi_oob lands ~0.75-0.9, not 1.0
-    # s2_tau     = 1.0          # <-- set to tau chosen for THIS setting
+    # s2_sigma   = 4.0      
+    # s2_tau     = 1.0       
     # s2_subsamp = 0.7
     # s2_mtry    = 10 / s2_p    # paper uses mtry = 10 out of 50
     # s2_min_bucket_levels = [1, 5, 10, 50, 100]
@@ -1035,8 +1036,8 @@ if __name__ == '__main__':
     # np.random.seed(0 if job_id == "local" else int(job_id))
     #
     # s3_sample_size_levels = [50, 100, 200, 500]
-    # s3_sigma   = 4.0          # > Strobl's sqrt(0.5); keeps mdi_oob below 1.0 so methods discriminate
-    # s3_tau     = 1.0          # <-- set to tau chosen for THIS setting
+    # s3_sigma   = 4.0        
+    # s3_tau     = 1.0        
     # s3_subsamp = 0.7
     #
     # for ss in s3_sample_size_levels:

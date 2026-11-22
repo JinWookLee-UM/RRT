@@ -6,7 +6,7 @@ import pickle
 import glob
 import pandas as pd 
 
-def print_mse_boxplot(filename, save_path=None):
+def print_mse_boxplot(filename, save_path=None, highlight=None, figsize=(9, 5)):
     df = pd.read_csv(filename).sort_values("tau")
 
     base_tau = 0.0 if (df["tau"] == 0.0).any() else df["tau"].min()
@@ -15,9 +15,20 @@ def print_mse_boxplot(filename, save_path=None):
     labels = [f"{t:g}" for t in df["tau"].unique()]
     df = df.assign(tau=df["tau"].map(lambda t: f"{t:g}"))
 
-    plt.figure(figsize=(9, 5))
+    plt.figure(figsize=figsize)
     ax = sns.boxplot(x="tau", y="mse", data=df, order=labels,
                      color="#9DB7D6", linewidth=1.1, fliersize=2)
+    if highlight is not None:
+        box = ax.patches[labels.index(f"{highlight:g}")]
+        box.set_facecolor("#4C78B0")  
+        box.set_linewidth(2.2)
+        box.set_edgecolor("#333333")
+        x0, x1 = box.get_path().get_extents().intervalx
+        for line in ax.lines:
+            xs = np.asarray(line.get_xdata(), dtype=float)
+            if xs.size and x0 - 1e-9 <= xs.min() and xs.max() <= x1 + 1e-9:
+                line.set_linewidth(2.2)
+                line.set_color("#333333")
     ax.axhline(med, color="#C44E52", ls="--", lw=1.3,
                label=fr"$\tau = {base_tau:g}$ baseline")
     ax.legend(frameon=False, fontsize=10)
@@ -277,7 +288,6 @@ def plot_auc_vs_minbucket(results_dir, min_bucket_levels):
             means[m].append(stats.loc[m, "mean"] if m in stats.index else float("nan"))
             ses[m].append(stats.loc[m, "sem"] if m in stats.index else float("nan"))
 
-    # mean +/- SE table: rows = methods, columns = min-leaf sizes
     table = pd.DataFrame(
         {mb: {label: f"{means[m][j]:.3f} ± {ses[m][j]:.3f}" for m, label in methods}
          for j, mb in enumerate(min_bucket_levels)}
@@ -422,11 +432,9 @@ def plot_samplesize_importance_aggregated_mdi(results_dir, sample_size_levels, p
     for col, ((mean_matrix, se_matrix), (_, title)) in enumerate(zip(all_data, panels), start=1):
         for i in range(p):
             color = colors[i % len(colors)]
-            show_legend = (row == 1 and col == 1)   # one legend entry per feature
+            show_legend = (row == 1 and col == 1)
             is_signal = i in signal_indices
             dash_style = 'solid' if is_signal else 'dash'
-
-            # Shaded SE band
             fig.add_trace(go.Scatter(
                 x=list(sample_size_levels) + list(sample_size_levels)[::-1],
                 y=list(mean_matrix[i] + se_matrix[i]) + list(mean_matrix[i] - se_matrix[i])[::-1],
@@ -438,7 +446,6 @@ def plot_samplesize_importance_aggregated_mdi(results_dir, sample_size_levels, p
                 hoverinfo="skip",
             ), row=1, col=col)
 
-            # Mean line — solid for signal, dashed for noise
             fig.add_trace(go.Scatter(
                 x=sample_size_levels,
                 y=mean_matrix[i],
