@@ -22,4 +22,4 @@ Run `aggregate.py` in each results folder.
 
 ## Acknowledgments
 
-`TreeNode` and constructing the tree recursively in `rrtree.py` are adapted from `CART.py` in [SI-CART](https://github.com/yiling-h/SI-CART).
+`TreeNode` and constructing the tree recursively in `rrtree.py` are adapted from `CART.py` in [SI-CART](https://github.com/yiling-h/SI-CART)(MIT License, © 2024 Yiling Huang).
