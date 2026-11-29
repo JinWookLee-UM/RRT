@@ -2,3 +2,4 @@ RRT_results/
 __pycache__/
 .DS_Store
 results_archive/
+slurm-*.out
