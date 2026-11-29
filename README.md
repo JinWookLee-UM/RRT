@@ -1,4 +1,4 @@
-# Split-Level Inference in Randomized Regression Trees
+# Inference in Randomized Regression Trees
 
 Code for thesis *Split-Level Inference in Randomized Regression Trees with an Application to Mitigating Bias in MDI* (Jin Wook Lee, University of Michigan, 2026).
 
